@@ -65,3 +65,44 @@ jobs:
 
       - name: Build desktop app and daemon
         run: cargo build --release --locked -p zhub-tauri -p zhub-daemon --features zhub-tauri/custom-protocol
+
+      - name: Check normal and recovery windows on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($mode in @('normal', 'recovery')) {
+            $options = @{ FilePath = 'target/release/zhub.exe'; PassThru = $true }
+            if ($mode -eq 'recovery') { $options.ArgumentList = '--safe-window' }
+            $app = Start-Process @options
+            try {
+              $timer = [Diagnostics.Stopwatch]::StartNew()
+              $visibleSince = $null
+              while ($timer.Elapsed.TotalSeconds -lt 45) {
+                $app.Refresh()
+                if ($app.HasExited) { throw "ZHub exited: $($app.ExitCode)" }
+                if ($app.MainWindowHandle -ne 0 -and $app.Responding) {
+                  if ($null -eq $visibleSince) {
+                    $visibleSince = $timer.Elapsed
+                    $handle = $app.MainWindowHandle
+                  }
+                  if ($app.MainWindowHandle -ne $handle) { throw 'Window was recreated' }
+                  if (($timer.Elapsed - $visibleSince).TotalSeconds -ge 8) { break }
+                } elseif ($null -ne $visibleSince) { throw 'Window disappeared or hung' }
+                Start-Sleep -Milliseconds 250
+              }
+              if ($timer.Elapsed.TotalSeconds -ge 45) { throw "No stable $mode window" }
+              Write-Host "Stable $mode window"
+            } finally {
+              Get-Content "$env:LOCALAPPDATA/zhub/window-startup.log" -ErrorAction SilentlyContinue
+              if (!$app.HasExited) { $app.Kill($true); $app.WaitForExit(5000) }
+            }
+          }
+
+      - name: Attach Windows executable
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zhub-windows-x64
+          path: target/release/zhub.exe
+          if-no-files-found: error
+          retention-days: 14
