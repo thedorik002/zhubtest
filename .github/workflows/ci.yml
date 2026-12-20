@@ -122,6 +122,10 @@ jobs:
         with:
           cache-on-failure: true
           cache-bin: false
+      - name: Compare v1 presets with the pinned original archive
+        run: |
+          Invoke-WebRequest https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/zapret-discord-youtube-1.10.4.zip -OutFile flowseal.zip
+          python scripts/check-classic-presets.py flowseal.zip
       - name: Verify official Windows package
         run: |
           Invoke-WebRequest https://github.com/bol-van/zapret/releases/download/v72.13/zapret-v72.13.zip -OutFile zapret.zip

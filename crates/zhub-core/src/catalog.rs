@@ -979,7 +979,7 @@ fn builtin_windows_config(entry: &EmbeddedStrategy) -> ZhubResult<String> {
     legacy_classic_config(entry, None)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn upgrade_saved_classic(id: &str, text: String) -> ZhubResult<String> {
     let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && s.engine == "zapret1") else {
         return Ok(text);
@@ -1388,6 +1388,19 @@ mod tests {
         assert_eq!(std::fs::read(binary).unwrap(), expected[1]);
         assert!(std::fs::read(list).unwrap().is_empty());
         assert_eq!(std::fs::read(custom).unwrap(), b"custom");
+    }
+
+    #[test]
+    fn upgrades_unchanged_alt11_and_preserves_manual_edits() {
+        let alt = builtin_strategies().iter().find(|s| s.name == "general_ALT11").unwrap();
+        let previous = legacy_classic_config(alt, None).unwrap();
+        let upgraded = upgrade_saved_classic(&alt.id, previous.clone()).unwrap();
+        assert_eq!(upgraded, builtin_windows_config(alt).unwrap());
+        assert_ne!(upgraded, previous);
+        let edited = previous.replace("--dpi-desync-repeats=11", "--dpi-desync-repeats=7");
+        assert_ne!(edited, previous);
+        assert_eq!(upgrade_saved_classic(&alt.id, edited.clone()).unwrap(), edited);
+        assert_eq!(upgrade_saved_classic("custom-test", previous.clone()).unwrap(), previous);
     }
 
     #[test]

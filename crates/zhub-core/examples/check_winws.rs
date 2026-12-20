@@ -8,7 +8,7 @@ fn main() {
     catalog::ensure_fake_bins_extracted(&paths.fake_dir).unwrap();
     zhub_core::classic::prepare_assets(&paths).unwrap();
     let mut failures = 0;
-    for ports in ["none", "tcp", "udp", "all"] {
+    for ports in ["disabled", "tcp", "udp", "all"] {
     for mode in ["none", "loaded", "any"] {
         let mut settings = GameSettings::default();
         settings.ipset_mode = mode.to_owned();

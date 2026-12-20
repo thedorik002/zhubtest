@@ -58,7 +58,17 @@ pub(crate) fn arguments(template: &str, paths: &platform::AppPaths, settings: &G
     template.lines().map(|arg| {
         if let Some((flag, value)) = arg.split_once('=') {
             let path = if let Some(name) = value.strip_prefix("%BIN%") {
-                Some(paths.fake_dir.join(VERSION).join(name))
+                // Game settings can explicitly select replacements for these two files.
+                let selected = match name {
+                    "ACTIVE_GAME_UDP.bin" => settings.active_game_udp_fake.as_str(),
+                    "ACTIVE_DISCORD_UDP.bin" => settings.active_discord_udp_fake.as_str(),
+                    _ => name,
+                };
+                Some(if selected != name {
+                    paths.fake_dir.join(name)
+                } else {
+                    paths.fake_dir.join(VERSION).join(name)
+                })
             } else if let Some(name) = value.strip_prefix("%LISTS%") {
                 let lists = &paths.lists_dir;
                 Some(match name {
@@ -111,4 +121,19 @@ mod tests {
         assert!(template.contains("--ipset-exclude=%LISTS%ipset-exclude-user.txt"));
         assert!(template.contains("--hostlist=%LISTS%list-general-user.txt"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn repairs_versioned_assets_without_touching_shared_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = tmp.path().join("list-google.txt");
+    std::fs::write(&shared, b"custom").unwrap();
+    write_assets(tmp.path(), &LISTS).unwrap();
+    let versioned = tmp.path().join(VERSION).join("list-google.txt");
+    let original = std::fs::read(&versioned).unwrap();
+    std::fs::write(&versioned, vec![0; original.len()]).unwrap();
+    write_assets(tmp.path(), &LISTS).unwrap();
+    assert_eq!(std::fs::read(versioned).unwrap(), original);
+    assert_eq!(std::fs::read(shared).unwrap(), b"custom");
 }
