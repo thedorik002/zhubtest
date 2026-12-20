@@ -129,6 +129,17 @@ fn builtin_strategies() -> &'static [EmbeddedStrategy] {
                 bytes,
             });
         }
+        // Existing IDs are stable. Only append the six new Windows variants.
+        #[cfg(windows)]
+        for file in crate::classic::PRESETS.files() {
+            let name = file.path().file_stem().unwrap().to_string_lossy().into_owned();
+            if !items.iter().any(|s| s.name == name) {
+                items.push(EmbeddedStrategy {
+                    id: sha256_id(file.contents()), name, original: false,
+                    source: "Zapret v1", engine: "zapret1", bytes: file.contents(),
+                });
+            }
+        }
         items
     })
 }
@@ -925,7 +936,7 @@ fn classic_alt(entry: &EmbeddedStrategy) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn windows_classic_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResult<String> {
+fn legacy_classic_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResult<String> {
     use crate::zapret_config::{parse_config, render_linux_config};
     let raw = String::from_utf8_lossy(entry.bytes);
     let prepared = prepare_strategy_text(&raw, saved.unwrap_or_default());
@@ -959,21 +970,47 @@ fn windows_classic_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> Zhub
     render_linux_config(&cfg, "/opt/zapret")
 }
 
+#[cfg(any(windows, test))]
+fn builtin_windows_config(entry: &EmbeddedStrategy) -> ZhubResult<String> {
+    if let Some(template) = crate::classic::preset(&entry.name) {
+        let cfg = crate::classic::projection(template)?;
+        return crate::zapret_config::render_linux_config(&cfg, "/opt/zapret");
+    }
+    legacy_classic_config(entry, None)
+}
+
 #[cfg(windows)]
 pub(crate) fn upgrade_saved_classic(id: &str, text: String) -> ZhubResult<String> {
-    if text.contains("ipset-game.txt") {
-        if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && s.engine == "zapret1") {
-            return windows_classic_config(entry, Some(&text));
-        }
+    let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && s.engine == "zapret1") else {
+        return Ok(text);
+    };
+    if entry.bytes.starts_with(b"--wf-tcp=") { return Ok(text); }
+    let previous = legacy_classic_config(entry, None)?;
+    if text == previous || (text.contains("ipset-game.txt") && legacy_classic_config(entry, Some(&text))? == previous) {
+        return builtin_windows_config(entry);
     }
     Ok(text)
+}
+
+// Match by stable built-in ID *and* editor fields. An edited or imported
+// configuration must never be silently replaced with a bundled command.
+pub fn classic_args(
+    id: &str, cfg: &crate::ZapretConfig, paths: &crate::platform::AppPaths,
+    settings: &crate::GameSettings,
+) -> ZhubResult<Option<Vec<String>>> {
+    let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && s.engine == "zapret1") else {
+        return Ok(None);
+    };
+    let Some(template) = crate::classic::preset(&entry.name) else { return Ok(None) };
+    if crate::classic::projection(template)? != *cfg { return Ok(None); }
+    Ok(Some(crate::classic::arguments(template, paths, settings)))
 }
 
 pub fn read_strategy_text(id: &str, custom_dir: Option<&Path>) -> ZhubResult<String> {
     if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id) {
         #[cfg(windows)]
         if entry.engine == "zapret1" {
-            return windows_classic_config(entry, None);
+            return builtin_windows_config(entry);
         }
         return Ok(String::from_utf8_lossy(entry.bytes).into_owned());
     }
@@ -1177,14 +1214,14 @@ mod tests {
         let strats = list_strategies(None);
         assert_eq!(
             strats.len(),
-            20 + 18,
-            "expected 20 Flowseal 2.0 presets + 18 classic Zapret v1 presets"
+            20 + if cfg!(windows) { 24 } else { 18 },
+            "unexpected preset count"
         );
 
         let z2_strats: Vec<_> = strats.iter().filter(|s| s.engine == "zapret2").collect();
         let v1_strats: Vec<_> = strats.iter().filter(|s| s.engine == "zapret1").collect();
         assert_eq!(z2_strats.len(), 20);
-        assert_eq!(v1_strats.len(), 18);
+        assert_eq!(v1_strats.len(), if cfg!(windows) { 24 } else { 18 });
 
         // Verify obsolete/broken/redundant presets were pruned
         for removed in [
@@ -1195,8 +1232,6 @@ mod tests {
             "DiscordFix",
             "UltimateFix",
             "YoutubeFix_ALT",
-            "general_ALT5",
-            "general_ALT7",
         ] {
             assert!(
                 !strats.iter().any(|s| s.name == removed),
@@ -1358,7 +1393,7 @@ mod tests {
     #[test]
     fn classic_presets_only_reference_the_managed_ip_set() {
         for entry in builtin_strategies().iter().filter(|s| s.engine == "zapret1") {
-            let rendered = windows_classic_config(entry, None).unwrap();
+            let rendered = builtin_windows_config(entry).unwrap();
             assert!(!rendered.contains("ipset-game.txt"), "{}", entry.name);
             if String::from_utf8_lossy(entry.bytes).contains("ipset-game.txt") {
                 assert!(rendered.contains("ipset-all.txt"), "{}", entry.name);
@@ -1371,9 +1406,9 @@ mod tests {
         use crate::zapret_config::{compile_winws_args, parse_config, render_linux_config};
         let dir = Path::new("lists");
         let mut count = 0;
-        for entry in builtin_strategies().iter().filter(|s| classic_alt(s)) {
+        for entry in builtin_strategies().iter().filter(|s| classic_alt(s) && !s.bytes.starts_with(b"--wf-tcp=")) {
             count += 1;
-            let fixed = windows_classic_config(entry, None).unwrap();
+            let fixed = legacy_classic_config(entry, None).unwrap();
             let (cfg, _) = parse_config(&fixed).unwrap();
             let args = compile_winws_args(&cfg, dir, dir, dir).unwrap();
             let uses = |name: &str| args.iter().filter(|arg| arg.ends_with(name)).count();
@@ -1384,9 +1419,9 @@ mod tests {
             assert_eq!(uses("ipset-all.txt"), 3);
             let old = prepare_strategy_text(&String::from_utf8_lossy(entry.bytes), "");
             let old = render_linux_config(&parse_config(&old).unwrap().0, "/opt/zapret").unwrap();
-            assert_eq!(windows_classic_config(entry, Some(&old)).unwrap(), fixed);
+            assert_eq!(legacy_classic_config(entry, Some(&old)).unwrap(), fixed);
             let edited = format!("{old}# custom\n");
-            assert_eq!(windows_classic_config(entry, Some(&edited)).unwrap(), edited);
+            assert_eq!(legacy_classic_config(entry, Some(&edited)).unwrap(), edited);
         }
         assert_eq!(count, 13);
     }

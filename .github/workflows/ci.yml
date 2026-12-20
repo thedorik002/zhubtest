@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, vorflux/latest-zapret1]
   pull_request:
     branches: [main]
 
@@ -51,6 +51,10 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install ${{ matrix.rust }} --profile minimal --no-self-update
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          cache-bin: false
       - name: Install UI dependencies
         run: npm --prefix ui ci
 
@@ -99,10 +103,29 @@ jobs:
           }
 
       - name: Attach Windows executable
-        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zhub-windows-x64
           path: target/release/zhub.exe
           if-no-files-found: error
           retention-days: 14
+
+  profiles:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          cache-bin: false
+      - name: Verify official Windows package
+        run: |
+          Invoke-WebRequest https://github.com/bol-van/zapret/releases/download/v72.13/zapret-v72.13.zip -OutFile zapret.zip
+          if ((Get-FileHash zapret.zip).Hash -ne 'c493e33a0dc4eba23a8686efdaba55f59755ad6ade3564aebd9d13f4c65e2e0c') { throw 'Checksum mismatch' }
+          Expand-Archive zapret.zip -DestinationPath package
+      - name: Check 24 classic presets in 12 modes without capture
+        run: cargo run --locked -p zhub-core --example check_winws -- package/zapret-v72.13/binaries/windows-x86_64/winws.exe

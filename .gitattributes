@@ -53,3 +53,5 @@
 *.pdb binary
 *.pdf binary
 vendor/zapret/binaries/** binary
+assets/flowseal-v1/lists/*.txt -text -diff
+assets/flowseal-v1/bin/*.bin -text -diff

@@ -261,7 +261,7 @@ impl PersistedState {
 }
 
 enum ZapretStart {
-    V1(ZapretConfig, String),
+    V1(ZapretConfig, String, String, GameSettings),
     V2(String, GameSettings),
 }
 
@@ -778,7 +778,7 @@ impl AppManager {
             let (cfg, _) = zapret_config::parse_config(&raw)?;
             zapret_config::validate_config(&cfg)?;
             let rendered = render_strategy_config(&cfg, &self.paths)?;
-            Ok(ZapretStart::V1(cfg, rendered))
+            Ok(ZapretStart::V1(cfg, rendered, state.active_strategy, state.game_settings))
         }
     }
 
@@ -875,10 +875,10 @@ impl AppManager {
                         platform::start_zapret2_scoped(&self.paths, raw, settings, scope)?
                     }
                 }
-                ZapretStart::V1(cfg, rendered) => {
+                ZapretStart::V1(cfg, rendered, id, settings) => {
                     platform::atomic_write_bytes(&self.current_config_path(), rendered.as_bytes(), false)?;
                     if cfg!(test) { None } else {
-                        platform::start_zapret_scoped(&self.paths, cfg, scope)?
+                        platform::start_zapret_scoped(&self.paths, cfg, scope, Some((id, settings)))?
                     }
                 }
             };
@@ -1130,7 +1130,7 @@ impl AppManager {
 
         let mut guard = self.winws_guard.lock().await;
         platform::stop_zapret_process(&mut guard, &self.paths)?;
-        *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref())?;
+        *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref(), Some((strategy_id, game_settings)))?;
         Ok(())
     }
 
@@ -1605,7 +1605,7 @@ impl AppManager {
                     }
                     let mut guard = self.winws_guard.lock().await;
                     platform::stop_zapret_process(&mut guard, &self.paths)?;
-                    *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref())?;
+                    *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref(), Some((&target_id, &game_settings)))?;
                 }
                 Ok(())
             }
@@ -1977,7 +1977,7 @@ impl AppManager {
             if should_restart {
                 let mut guard = self.winws_guard.lock().await;
                 platform::stop_zapret_process(&mut guard, &self.paths)?;
-                *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref())?;
+                *guard = platform::start_zapret_scoped(&self.paths, &cfg, self.capture_scope().as_ref(), Some((&prev_id, &game_settings)))?;
             }
         }
 
@@ -2050,13 +2050,17 @@ impl AppManager {
 
         let (config, raw_warning) = zapret_config::parse_config(&raw)?;
         let linux_preview = render_strategy_config(&config, &self.paths).unwrap_or_default();
-        let winws_preview = zapret_config::preview_winws_command(
-            &config,
-            &self.paths.zapret_dir,
-            &self.paths.lists_dir,
-            &self.paths.fake_dir,
-        )
-        .unwrap_or_default();
+        let active_id = strategy_id.clone().unwrap_or_else(|| self.get_state().active_strategy);
+        let builtin = if cfg!(windows) {
+            catalog::classic_args(&active_id, &config, &self.paths, &game_settings)?
+        } else { None };
+        let winws_preview = if let Some(args) = builtin {
+            zapret_config::format_winws_command(&args)
+        } else {
+            zapret_config::preview_winws_command(
+                &config, &self.paths.zapret_dir, &self.paths.lists_dir, &self.paths.fake_dir,
+            ).unwrap_or_default()
+        };
 
         Ok(ZapretConfigPayload {
             config,
@@ -2081,7 +2085,11 @@ impl AppManager {
         if should_restart {
             let mut guard = self.winws_guard.lock().await;
             platform::stop_zapret_process(&mut guard, &self.paths)?;
-            *guard = platform::start_zapret_scoped(&self.paths, &req.config, self.capture_scope().as_ref())?;
+            *guard = {
+                let st = self.get_state();
+                platform::start_zapret_scoped(&self.paths, &req.config, self.capture_scope().as_ref(),
+                    Some((&st.active_strategy, &st.game_settings)))?
+            };
         }
 
         let custom_domains = dedup_strings(req.custom_domains);

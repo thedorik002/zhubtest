@@ -1,3 +1,4 @@
+pub mod classic;
 pub mod catalog;
 mod combined;
 pub mod engine;

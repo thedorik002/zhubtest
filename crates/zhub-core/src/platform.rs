@@ -1344,14 +1344,17 @@ pub fn start_zapret_process(
     paths: &AppPaths,
     cfg: &ZapretConfig,
 ) -> ZhubResult<Option<WinwsProcessGuard>> {
-    start_zapret_scoped(paths, cfg, None)
+    start_zapret_scoped(paths, cfg, None, None)
 }
 
 pub(crate) fn start_zapret_scoped(
     paths: &AppPaths,
     cfg: &ZapretConfig,
     scope: Option<&crate::combined::CaptureScope>,
+    preset: Option<(&str, &crate::GameSettings)>,
 ) -> ZhubResult<Option<WinwsProcessGuard>> {
+    #[cfg(not(windows))]
+    let _ = preset;
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::HANDLE;
@@ -1394,12 +1397,18 @@ pub(crate) fn start_zapret_scoped(
             ));
         }
 
-        let args = crate::zapret_config::compile_winws_args(
-            cfg,
-            &paths.zapret_dir,
-            &paths.lists_dir,
-            &paths.fake_dir,
-        )?;
+        let builtin = match preset {
+            Some((id, settings)) => crate::catalog::classic_args(id, cfg, paths, settings)?,
+            None => None,
+        };
+        let args = if let Some(args) = builtin {
+            crate::classic::prepare_assets(paths)?;
+            args
+        } else {
+            crate::zapret_config::compile_winws_args(
+                cfg, &paths.zapret_dir, &paths.lists_dir, &paths.fake_dir,
+            )?
+        };
 
         paths.ensure_dirs()?;
         let args = scoped_winws_args(paths, &winws_path, args, scope)?;

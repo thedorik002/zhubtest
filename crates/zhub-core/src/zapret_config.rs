@@ -1339,12 +1339,16 @@ pub fn preview_winws_command(
     fake_dir: &Path,
 ) -> ZhubResult<String> {
     let args = compile_winws_args(cfg, zapret_dir, lists_dir, fake_dir)?;
+    Ok(format_winws_command(&args))
+}
+
+pub(crate) fn format_winws_command(args: &[String]) -> String {
     let mut parts = Vec::with_capacity(args.len() + 1);
     parts.push(quote_win_arg("winws.exe"));
-    for arg in &args {
+    for arg in args {
         parts.push(quote_win_arg(arg));
     }
-    Ok(parts.join(" "))
+    parts.join(" ")
 }
 
 pub fn encode_strategy_link(name: &str, cfg: &ZapretConfig) -> ZhubResult<String> {
@@ -3439,7 +3443,7 @@ mod tests {
             .into_iter()
             .filter(|s| s.engine == "zapret1")
             .collect();
-        assert_eq!(strategies.len(), 18);
+        assert_eq!(strategies.len(), if cfg!(windows) { 24 } else { 18 });
         let mut clean_roundtrip_count = 0usize;
 
         for item in &strategies {
