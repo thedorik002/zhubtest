@@ -30,10 +30,21 @@ const TRAY_ID_TOGGLE_ZAPRET: &str = "toggle_zapret";
 const TRAY_ID_CHECK_SERVICES: &str = "check_services";
 const TRAY_ID_QUIT: &str = "quit";
 
-// Preserve wry's default disabled WebView2 features while disabling unused heavy
-// Chromium background components and bounding disk cache / renderer count.
 #[cfg(windows)]
-const WEBVIEW2_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,msEdgeLLM --disable-background-networking --disable-component-update --disable-sync --disable-default-apps --disk-cache-size=10485760 --renderer-process-limit=1";
+fn window_log(event: &str) {
+    use std::sync::OnceLock;
+    static EVENTS: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+    let Ok(mut events) = EVENTS.get_or_init(Default::default).lock() else {
+        return;
+    };
+    if events.len() == 32 {
+        events.pop_front();
+    }
+    events.push_back(event.chars().take(512).collect());
+    let path = AppPaths::discover().data_dir.join("window-startup.log");
+    let text = events.make_contiguous().join("\n");
+    let _ = zhub_core::platform::atomic_write_bytes(&path, text.as_bytes(), false);
+}
 
 struct ShutdownFlag(Arc<AtomicBool>);
 
@@ -61,6 +72,8 @@ struct WindowLifecycleState {
     minimized: bool,
     bounds: Option<SavedWindowBounds>,
     last_toggle_at: Option<Instant>,
+    #[cfg(any(windows, test))]
+    fallback: bool,
 }
 
 impl Default for WindowLifecycleState {
@@ -70,11 +83,27 @@ impl Default for WindowLifecycleState {
             minimized: false,
             bounds: None,
             last_toggle_at: None,
+            #[cfg(any(windows, test))]
+            fallback: false,
         }
     }
 }
 
 struct WindowLifecycle(Arc<Mutex<WindowLifecycleState>>);
+
+#[cfg(any(windows, test))]
+impl WindowLifecycleState {
+    // Never reopen an intentional close or loop if the recovery window also fails.
+    fn recover_unexpected_loss(&mut self) -> bool {
+        if self.phase != MainWindowPhase::Alive {
+            return false;
+        }
+        self.phase = MainWindowPhase::Absent;
+        self.minimized = false;
+        self.bounds = None;
+        !std::mem::replace(&mut self.fallback, true)
+    }
+}
 
 fn window_bg_color(theme_mode: &str) -> Color {
     if theme_mode == "light" {
@@ -191,9 +220,27 @@ fn build_main_window(
         });
 
     #[cfg(windows)]
-    let builder = builder.additional_browser_args(WEBVIEW2_BROWSER_ARGS);
+    let builder = {
+        // A failed WebView must not flash an empty native window on every attempt.
+        let builder = builder.visible(false);
+        let fallback = app.state::<WindowLifecycle>().0.lock().unwrap().fallback;
+        if fallback {
+            window_log("creating recovery window");
+            builder
+                .data_directory(app.path().app_local_data_dir()?.join("recovery-webview"))
+                .additional_browser_args("--disable-gpu")
+        } else {
+            window_log("creating main window");
+            builder
+        }
+    };
 
-    builder.build()
+    let result = builder.build();
+    #[cfg(windows)]
+    if let Err(err) = &result {
+        window_log(&format!("window creation failed: {err}"));
+    }
+    result
 }
 
 #[cfg(any(windows, test))]
@@ -234,18 +281,42 @@ fn reveal_main_window(window: &tauri::WebviewWindow) {
     if window.is_minimized().unwrap_or(true) {
         let _ = window.unminimize();
     }
-    let _ = window.show();
+    if let Err(err) = window.show() {
+        tracing::error!("failed to show main window: {err}");
+        #[cfg(windows)]
+        window_log(&format!("show failed: {err}"));
+    }
     #[cfg(windows)]
     if let Err(err) = recover_window_position(window) {
         tracing::warn!("failed to check window position: {err}");
     }
+    #[cfg(windows)]
+    window_log("show requested");
     let _ = window.set_focus();
     let _ = window.emit(EVENT_WINDOW_PAUSED, false);
 }
 
 #[cfg(test)]
 mod restore_tests {
-    use super::title_bar_reachable;
+    use super::{title_bar_reachable, MainWindowPhase, WindowLifecycleState};
+
+    #[test]
+    fn only_unexpected_window_loss_recovers_once() {
+        let mut state = WindowLifecycleState::default();
+        for phase in [MainWindowPhase::Absent, MainWindowPhase::Creating,
+            MainWindowPhase::Destroying { reopen_requested: false },
+            MainWindowPhase::Destroying { reopen_requested: true }] {
+            state.phase = phase;
+            assert!(!state.recover_unexpected_loss());
+            assert_eq!(state.phase, phase);
+        }
+        state.phase = MainWindowPhase::Alive;
+        assert!(state.recover_unexpected_loss());
+        assert_eq!(state.phase, MainWindowPhase::Absent);
+        state.phase = MainWindowPhase::Alive;
+        assert!(!state.recover_unexpected_loss());
+        assert_eq!(state.phase, MainWindowPhase::Absent);
+    }
 
     #[test]
     fn keeps_visible_windows_on_secondary_monitors() {
@@ -301,7 +372,8 @@ fn request_open_main_window(app: AppHandle) {
     std::thread::spawn(move || {
         let theme_mode = app.state::<Arc<AppManager>>().window_prefs().2;
         let mut last_err = None;
-        for attempt in 0..4 {
+        let attempts = if cfg!(windows) { 2 } else { 4 };
+        for attempt in 0..attempts {
             match build_main_window(&app, bounds, &theme_mode) {
                 Ok(win) => {
                     if let Ok(mut lc) = lifecycle.lock() {
@@ -317,6 +389,14 @@ fn request_open_main_window(app: AppHandle) {
                         attempt + 1
                     );
                     last_err = Some(err);
+                    #[cfg(windows)]
+                    {
+                        let mut lc = lifecycle.lock().expect("window lifecycle lock");
+                        if lc.fallback {
+                            break;
+                        }
+                        lc.fallback = true;
+                    }
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
@@ -1803,6 +1883,11 @@ pub fn run() {
             let daemon = LinuxDaemonClient::new();
             let shutdown_flag = Arc::new(AtomicBool::new(false));
             let lifecycle = Arc::new(Mutex::new(WindowLifecycleState::default()));
+            #[cfg(windows)]
+            {
+                window_log("startup");
+                lifecycle.lock().unwrap().fallback = std::env::args_os().any(|a| a == "--safe-window");
+            }
 
             app.manage(manager.clone());
             app.manage(daemon.clone());
@@ -1866,13 +1951,17 @@ pub fn run() {
                             lc.phase = MainWindowPhase::Alive;
                             lc.minimized = false;
                         }
-                        let _ = win.show();
-                        let _ = win.set_focus();
+                        reveal_main_window(&win);
                     }
                     Err(err) => {
                         tracing::error!("failed to create initial main window: {err}");
-                        if let Ok(mut lc) = lifecycle.lock() {
-                            lc.phase = MainWindowPhase::Absent;
+                        let mut lc = lifecycle.lock().expect("window lifecycle lock");
+                        lc.phase = MainWindowPhase::Absent;
+                        #[cfg(windows)]
+                        if !lc.fallback {
+                            lc.fallback = true;
+                            drop(lc);
+                            request_open_main_window(app.handle().clone());
                         }
                     }
                 }
@@ -1945,6 +2034,8 @@ pub fn run() {
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
+                    #[cfg(windows)]
+                    window_log("close requested");
                     let flag = app_handle.state::<ShutdownFlag>().0.clone();
                     if flag.load(Ordering::SeqCst) {
                         return;
@@ -1976,27 +2067,30 @@ pub fn run() {
                     }
                 }
                 WindowEvent::Destroyed => {
+                    #[cfg(windows)]
+                    window_log("window destroyed");
                     let app_handle = app_handle.clone();
                     let flag = app_handle.state::<ShutdownFlag>().0.clone();
                     tauri::async_runtime::spawn(async move {
                         // Wait past the current event-loop turn so tauri-runtime-wry drops
                         // InnerWebView cleanly.
                         tokio::time::sleep(Duration::from_millis(350)).await;
+                        #[cfg(windows)]
+                        let missing = app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_none();
                         let reopen = {
                             let mut lc = lifecycle.lock().expect("window lifecycle lock");
-                            if !matches!(lc.phase, MainWindowPhase::Destroying { .. }) {
-                                // A newer window may already exist after a rapid relaunch.
-                                return;
-                            }
-                            let want_reopen = matches!(
-                                lc.phase,
-                                MainWindowPhase::Destroying {
-                                    reopen_requested: true
+                            match lc.phase {
+                                MainWindowPhase::Destroying { reopen_requested } => {
+                                    lc.phase = MainWindowPhase::Absent;
+                                    lc.minimized = false;
+                                    reopen_requested
                                 }
-                            );
-                            lc.phase = MainWindowPhase::Absent;
-                            lc.minimized = false;
-                            want_reopen
+                                #[cfg(windows)]
+                                MainWindowPhase::Alive if missing => {
+                                    lc.recover_unexpected_loss()
+                                }
+                                _ => return,
+                            }
                         };
 
                         if reopen && !flag.load(Ordering::SeqCst) {
