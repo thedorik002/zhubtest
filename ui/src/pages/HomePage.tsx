@@ -327,17 +327,6 @@ export function HomePage() {
       showToast(t(lang, 'combined.admin'), 'error');
       return;
     }
-    const needsTun =
-      target === 'combined' ||
-      (target === 'zapret' &&
-        (state.combined_default_route === 'direct' ||
-          state.combined_rules.some((r) => r.route === 'direct'))) ||
-      (target === 'vpn' && state.profiles.some((p) => p.id === server && acceptsCombined(p.kind)));
-    if (needsTun && !state.capabilities.singbox_found) {
-      showToast(t(lang, 'combined.missing'), 'info');
-      setPage('settings');
-      return;
-    }
     setSwitchingMode(true);
     try {
       if (target === 'combined') await connectCombined(server!);

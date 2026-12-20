@@ -177,7 +177,7 @@ struct PersistedState {
     start_minimized: bool,
     #[serde(default = "default_true")]
     close_to_tray: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     minimize_to_tray: bool,
     next_check_at: Option<u64>,
     checked_at: Option<u64>,
@@ -817,7 +817,12 @@ impl AppManager {
                 }
             }
             _ if platform::find_singbox(&self.paths).is_none() => {
-                return Err(ZhubError::NotFound("Install sing-box in Settings first".into()));
+                // The binary may have been removed since startup. Notify the UI before teardown.
+                if st.capabilities.singbox_found {
+                    let caps = self.detect_capabilities_live();
+                    self.emit_ephemeral(|state| state.capabilities = caps);
+                }
+                return Err(ZhubError::NotFound("sing-box".into()));
             }
             _ => {}
         }
@@ -5204,34 +5209,34 @@ start "zapret" /min "%BIN%winws.exe" --wf-tcp=80,443 --wf-udp=443 ^
     }
 
     #[test]
-    fn window_tray_settings_default_true_and_persist_across_reloads() {
+    fn window_tray_defaults_and_overrides_persist_across_reloads() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = test_paths(dir.path());
         let mgr = AppManager::new(paths.clone());
 
         let initial = mgr.get_state();
         assert!(initial.close_to_tray);
-        assert!(initial.minimize_to_tray);
+        assert!(!initial.minimize_to_tray);
         assert_eq!(mgr.window_prefs().0, true);
-        assert_eq!(mgr.window_prefs().1, true);
+        assert!(!mgr.window_prefs().1);
 
         let updated = mgr
             .update_settings(SettingsPatch {
                 close_to_tray: Some(false),
-                minimize_to_tray: Some(false),
+                minimize_to_tray: Some(true),
                 ..Default::default()
             })
             .expect("update window tray settings");
         assert!(!updated.close_to_tray);
-        assert!(!updated.minimize_to_tray);
+        assert!(updated.minimize_to_tray);
         assert_eq!(mgr.window_prefs().0, false);
-        assert_eq!(mgr.window_prefs().1, false);
+        assert!(mgr.window_prefs().1);
 
         // Reload fresh AppManager from state.json and confirm persistence
         let reloaded = AppManager::new(paths);
         let rs = reloaded.get_state();
         assert!(!rs.close_to_tray);
-        assert!(!rs.minimize_to_tray);
+        assert!(rs.minimize_to_tray);
     }
 
     #[test]

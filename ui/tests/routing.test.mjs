@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptsCombined, processKey, splitRules, validProcess, acceptState } from '../src/utils/routing.ts';
+import { missingSingbox, acceptsCombined, processKey, splitRules, validProcess, acceptState } from '../src/utils/routing.ts';
 
 test('combined mode requires a built-in sing-box profile', () => {
   for (const kind of ['openvpn', 'AmneziaWG']) assert.equal(acceptsCombined(kind), false);
@@ -40,4 +40,21 @@ test('revision order is scoped to the current manager, only trusted events chang
   assert.equal(acceptState(linux(3, false), linux(51, true), false), false);
   assert.equal(acceptState(linux(21, true), linux(20, true), true), false);
   assert.equal(acceptState(linux(3, true), linux(4, true), false), true);
+});
+
+test('a missing sing-box blocks only the modes that need it', () => {
+  const state = {
+    capabilities: { singbox_found: false },
+    profiles: ['openvpn', 'amneziawg', 'wireguard'].map(kind => ({ id: kind, kind })),
+    combined_rules: [], combined_default_route: 'zapret',
+  };
+  for (const id of ['openvpn', 'amneziawg']) assert.equal(missingSingbox(state, 'vpn', id), false);
+  assert.equal(missingSingbox(state, 'vpn', 'wireguard'), true);
+  assert.equal(missingSingbox(state, 'combined'), true);
+  assert.equal(missingSingbox(state, 'zapret'), false);
+  state.combined_rules.push({ route: 'direct' });
+  assert.equal(missingSingbox(state, 'zapret'), true);
+  assert.equal(missingSingbox(state, 'off'), false);
+  state.capabilities.singbox_found = true;
+  assert.equal(missingSingbox(state, 'combined'), false);
 });

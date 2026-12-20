@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { acceptState } from './utils/routing';
+import { acceptState, missingSingbox } from './utils/routing';
 import { api, subscribeEvents } from './api';
 import { resolveLang, t, type ResolvedLang } from './i18n';
 import type {
@@ -185,6 +185,7 @@ interface ZhubStore {
   exportStrategyLink: (strategyId: string) => Promise<string | null>;
   checkUpdates: () => Promise<void>;
   installOfficialZapret: () => Promise<void>;
+  installingSingbox: boolean;
   installSingbox: () => Promise<void>;
   saveAppRules: (rules: AppRouteRule[], defaultRoute: string, combined?: boolean) => Promise<boolean>;
   connectCombined: (id: string) => Promise<boolean>;
@@ -192,6 +193,13 @@ interface ZhubStore {
   pingVpn: (id: string) => Promise<void>;
   deleteVpn: (id: string) => Promise<void>;
   deleteVpnGroup: (groupKey: string) => Promise<void>;
+}
+
+function needsInstall(store: ZhubStore, mode: string, id?: string): boolean {
+  if (!missingSingbox(store.state, mode, id)) return false;
+  store.showToast(t(store.lang, 'combined.missing'), 'info');
+  document.getElementById('singbox-install')?.scrollIntoView({ block: 'nearest' });
+  return true;
 }
 
 let toastTimer: number | null = null;
@@ -408,6 +416,7 @@ export const useZhubStore = create<ZhubStore>((set, get) => ({
   },
 
   async setMode(mode: string) {
+    if (needsInstall(get(), mode)) return;
     try {
       const next = await api.setMode(mode);
       get().applyState(next);
@@ -737,14 +746,20 @@ export const useZhubStore = create<ZhubStore>((set, get) => ({
     }
   },
 
+  installingSingbox: false,
   async installSingbox() {
+    if (get().installingSingbox) return;
+    set({ installingSingbox: true });
     try {
       const next = await api.installSingbox();
       get().applyState(next);
-      get().showToast('sing-box установлен', 'ok');
+      if (!next.capabilities.singbox_found) throw new Error(t(get().lang, 'banner.singboxMissing'));
+      get().showToast(t(get().lang, 'banner.singboxInstalled'), 'ok');
     } catch (err) {
       const msg = extractErrorMessage(err);
       get().showToast(t(get().lang, 'toast.errorPrefix', { msg }), 'error');
+    } finally {
+      set({ installingSingbox: false, downloadProgress: null });
     }
   },
 
@@ -763,6 +778,7 @@ export const useZhubStore = create<ZhubStore>((set, get) => ({
   },
 
   async connectCombined(id: string) {
+    if (needsInstall(get(), 'combined', id)) return false;
     try {
       get().applyState(await api.connectCombined(id));
       get().showToast(t(get().lang, 'combined.on'), 'ok');
@@ -776,6 +792,7 @@ export const useZhubStore = create<ZhubStore>((set, get) => ({
   },
 
   async connectVpn(id: string) {
+    if (needsInstall(get(), 'vpn', id)) return;
     try {
       const next = await api.connectVpn(id);
       get().applyState(next);

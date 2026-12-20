@@ -12,6 +12,7 @@ export function VpnComponents() {
   const state = useZhubStore((s) => s.state);
   const ru = useZhubStore((s) => s.lang) === 'ru';
   const toast = useZhubStore((s) => s.showToast);
+  const installingSingbox = useZhubStore((s) => s.installingSingbox);
   const installSingbox = useZhubStore((s) => s.installSingbox);
   const [versions, setVersions] = useState<Versions>({});
   const progress = useZhubStore((s) => s.downloadProgress);
@@ -175,7 +176,7 @@ export function VpnComponents() {
                 <button
                   className="btn-secondary !text-[12.5px]"
                   title={active ? (ru ? 'Сначала отключите соединение' : 'Disconnect first') : note}
-                  disabled={!!busy || !!active}
+                  disabled={!!busy || !!active || installingSingbox}
                   onClick={() => void act(id)}
                 >
                   {busy === id ? (

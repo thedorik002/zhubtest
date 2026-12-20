@@ -6,6 +6,15 @@ export function acceptsCombined(kind: string): boolean {
   return !['openvpn', 'amneziawg'].includes(kind.toLowerCase());
 }
 
+export function missingSingbox(state: AppState | null, mode: string, id?: string): boolean {
+  if (!state || state.capabilities.singbox_found) return false;
+  if (mode === 'combined') return true;
+  if (mode === 'zapret') {
+    return state.combined_default_route === 'direct' || state.combined_rules.some((r) => r.route === 'direct');
+  }
+  return mode === 'vpn' && state.profiles.some((p) => p.id === id && acceptsCombined(p.kind));
+}
+
 export function processKey(value: string, linux: boolean, combined = false): string {
   const clean = value.trim();
   if (linux) return combined || clean.startsWith('/') ? clean : clean.replace(/\.exe$/i, '');
