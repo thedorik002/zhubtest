@@ -59,6 +59,8 @@ export function ZapretBanner() {
   const state = useZhubStore((s) => s.state);
   const lang = useZhubStore((s) => s.lang);
   const downloadProgress = useZhubStore((s) => s.downloadProgress);
+  const installSingbox = useZhubStore((s) => s.installSingbox);
+  const installingSingbox = useZhubStore((s) => s.installingSingbox);
   const installOfficialZapret = useZhubStore((s) => s.installOfficialZapret);
   const reconnectDaemon = useZhubStore((s) => s.reconnectDaemon);
   const [installing, setInstalling] = useState(false);
@@ -71,13 +73,15 @@ export function ZapretBanner() {
   const daemonMissing =
     isLinux && !state.capabilities.is_admin && !state.capabilities.daemon_connected;
   const isV2 = state.zapret_engine === 'zapret2';
+  const singboxMissing = !state.capabilities.singbox_found;
+  const singboxBusy = installingSingbox || state.busy === 'install_singbox';
   const missing = !state.zapret_install.installed;
   const zapretUpdate =
     !missing &&
     (isV2 ? state.updates.zapret2_update_available : state.updates.zapret_update_available);
   const zhubUpdate = state.updates.zhub_update_available;
 
-  if (!daemonMissing && !missing && !zapretUpdate && !zhubUpdate && !downloadProgress) {
+  if (!daemonMissing && !singboxMissing && !missing && !zapretUpdate && !zhubUpdate && !downloadProgress) {
     return null;
   }
 
@@ -187,6 +191,40 @@ export function ZapretBanner() {
         </div>
       )}
 
+      {singboxMissing && (
+        <div
+          id="singbox-install"
+          role="status"
+          data-snow-surface="true"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 rounded-[var(--card-radius)] border border-[var(--status-warn)]/30 bg-[var(--status-warn-soft)] px-4 py-3.5"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--status-warn)]" strokeWidth={1.6} aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[var(--text-primary)] leading-snug">
+                {t(lang, 'banner.singboxMissing')}
+              </div>
+              <p className="text-[13px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                {t(lang, 'banner.singboxDescription')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={singboxBusy || installing || Boolean(state.busy) || Boolean(state.tunnel_started_at)}
+            onClick={() => void installSingbox()}
+            className="btn-secondary shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]"
+          >
+            {singboxBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <Download className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+            )}
+            {t(lang, singboxBusy ? 'banner.singboxInstalling' : 'banner.singboxInstall')}
+          </button>
+        </div>
+      )}
+
       {/* (a) Missing Zapret components */}
       {missing && (
         <div
@@ -227,11 +265,11 @@ export function ZapretBanner() {
 
             <button
               type="button"
-              disabled={installing || Boolean(downloadProgress)}
+              disabled={installing || singboxBusy || Boolean(downloadProgress)}
               onClick={handleInstall}
               className="btn-primary shrink-0 self-start focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]"
             >
-              {installing || downloadProgress ? (
+              {installing || (downloadProgress && !singboxBusy) ? (
                 <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.6} aria-hidden="true" />
               ) : (
                 <Download className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
@@ -240,7 +278,7 @@ export function ZapretBanner() {
             </button>
           </div>
 
-          {downloadProgress && (
+          {downloadProgress && !singboxBusy && (
             <DownloadProgressBar
               label={progressLabel}
               detail={progressDetail}
@@ -288,11 +326,11 @@ export function ZapretBanner() {
 
             <button
               type="button"
-              disabled={installing || Boolean(downloadProgress)}
+              disabled={installing || singboxBusy || Boolean(downloadProgress)}
               onClick={handleInstall}
               className="btn-secondary shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]"
             >
-              {installing || downloadProgress ? (
+              {installing || (downloadProgress && !singboxBusy) ? (
                 <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.6} aria-hidden="true" />
               ) : (
                 <Download className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
@@ -301,7 +339,7 @@ export function ZapretBanner() {
             </button>
           </div>
 
-          {downloadProgress && !missing && (
+          {downloadProgress && !singboxBusy && !missing && (
             <DownloadProgressBar
               label={progressLabel}
               detail={progressDetail}
@@ -312,7 +350,7 @@ export function ZapretBanner() {
       )}
 
       {/* (c) Standalone download progress when neither missing nor update banner is active */}
-      {downloadProgress && !missing && !zapretUpdate && (
+      {downloadProgress && (singboxBusy || (!missing && !zapretUpdate)) && (
         <div data-snow-surface="true" className="surface-card px-4 py-3">
           <DownloadProgressBar
             label={progressLabel}

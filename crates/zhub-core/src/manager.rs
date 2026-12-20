@@ -177,7 +177,7 @@ struct PersistedState {
     start_minimized: bool,
     #[serde(default = "default_true")]
     close_to_tray: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     minimize_to_tray: bool,
     next_check_at: Option<u64>,
     checked_at: Option<u64>,
@@ -740,10 +740,7 @@ impl AppManager {
                 return Ok(text);
             }
         }
-        zapret_config::render_linux_config(
-            &ZapretConfig::default(),
-            &self.paths.zapret_dir.to_string_lossy(),
-        )
+        render_strategy_config(&ZapretConfig::default(), &self.paths)
     }
 
     async fn stop_zapret_internal(&self) -> ZhubResult<()> {
@@ -776,7 +773,7 @@ impl AppManager {
         } else {
             let (cfg, _) = zapret_config::parse_config(&raw)?;
             zapret_config::validate_config(&cfg)?;
-            let rendered = zapret_config::render_linux_config(&cfg, &self.paths.zapret_dir.to_string_lossy())?;
+            let rendered = render_strategy_config(&cfg, &self.paths)?;
             Ok(ZapretStart::V1(cfg, rendered))
         }
     }
@@ -817,7 +814,12 @@ impl AppManager {
                 }
             }
             _ if platform::find_singbox(&self.paths).is_none() => {
-                return Err(ZhubError::NotFound("Install sing-box in Settings first".into()));
+                // The binary may have been removed since startup. Notify the UI before teardown.
+                if st.capabilities.singbox_found {
+                    let caps = self.detect_capabilities_live();
+                    self.emit_ephemeral(|state| state.capabilities = caps);
+                }
+                return Err(ZhubError::NotFound("sing-box".into()));
             }
             _ => {}
         }
@@ -1119,10 +1121,7 @@ impl AppManager {
         let (cfg, _) = zapret_config::parse_config(&prepared)?;
         zapret_config::validate_config(&cfg)?;
 
-        let rendered = zapret_config::render_linux_config(
-            &cfg,
-            &self.paths.zapret_dir.to_string_lossy(),
-        )?;
+        let rendered = render_strategy_config(&cfg, &self.paths)?;
         platform::atomic_write_bytes(&self.current_config_path(), rendered.as_bytes(), false)?;
 
         let mut guard = self.winws_guard.lock().await;
@@ -1584,10 +1583,7 @@ impl AppManager {
                 let (cfg, _) = zapret_config::parse_config(&prepared)?;
                 zapret_config::validate_config(&cfg)?;
 
-                let rendered = zapret_config::render_linux_config(
-                    &cfg,
-                    &self.paths.zapret_dir.to_string_lossy(),
-                )?;
+                let rendered = render_strategy_config(&cfg, &self.paths)?;
                 platform::atomic_write_bytes(
                     &self.current_config_path(),
                     rendered.as_bytes(),
@@ -1971,10 +1967,7 @@ impl AppManager {
             }
         } else {
             let (cfg, _) = zapret_config::parse_config(&prev_raw)?;
-            let rendered = zapret_config::render_linux_config(
-                &cfg,
-                &self.paths.zapret_dir.to_string_lossy(),
-            )?;
+            let rendered = render_strategy_config(&cfg, &self.paths)?;
             platform::atomic_write_bytes(&self.current_config_path(), rendered.as_bytes(), false)?;
 
             if should_restart {
@@ -2052,11 +2045,7 @@ impl AppManager {
         }
 
         let (config, raw_warning) = zapret_config::parse_config(&raw)?;
-        let linux_preview = zapret_config::render_linux_config(
-            &config,
-            &self.paths.zapret_dir.to_string_lossy(),
-        )
-        .unwrap_or_default();
+        let linux_preview = render_strategy_config(&config, &self.paths).unwrap_or_default();
         let winws_preview = zapret_config::preview_winws_command(
             &config,
             &self.paths.zapret_dir,
@@ -2080,10 +2069,7 @@ impl AppManager {
         zapret_config::validate_config(&req.config)?;
         let _op = self.op_lock.lock().await;
 
-        let rendered = zapret_config::render_linux_config(
-            &req.config,
-            &self.paths.zapret_dir.to_string_lossy(),
-        )?;
+        let rendered = render_strategy_config(&req.config, &self.paths)?;
         platform::write_hostlists(&self.paths, &req.custom_domains, &req.exclude_domains)?;
         platform::atomic_write_bytes(&self.current_config_path(), rendered.as_bytes(), false)?;
 
@@ -2117,10 +2103,7 @@ impl AppManager {
         }
         zapret_config::validate_config(&config)?;
 
-        let rendered = zapret_config::render_linux_config(
-            &config,
-            &self.paths.zapret_dir.to_string_lossy(),
-        )?;
+        let rendered = render_strategy_config(&config, &self.paths)?;
         let target = self
             .paths
             .custom_strategies_dir
@@ -4239,10 +4222,40 @@ fn load_initial_state(
     (state, migrated_secrets, profile_pings)
 }
 
+// V1 strategy files use Linux syntax even on Windows. WinWS gets native
+// list and fake paths separately when compiling its command line.
+fn render_strategy_config(cfg: &ZapretConfig, paths: &AppPaths) -> ZhubResult<String> {
+    if cfg!(windows) {
+        zapret_config::render_linux_config(cfg, "/opt/zapret")
+    } else {
+        zapret_config::render_linux_config(cfg, &paths.zapret_dir.to_string_lossy())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn strategy_config_uses_platform_appropriate_root() {
+        let mut paths = test_paths(std::path::Path::new("/srv/zhub"));
+        let cfg = ZapretConfig::default();
+        let expected_root = if cfg!(windows) {
+            paths.zapret_dir = PathBuf::from(r"C:\Users\dimon\AppData\Local\zhub\zapret");
+            "/opt/zapret"
+        } else {
+            "/srv/zhub/data/zapret"
+        };
+        assert_eq!(
+            render_strategy_config(&cfg, &paths).unwrap(),
+            zapret_config::render_linux_config(&cfg, expected_root).unwrap()
+        );
+        if !cfg!(windows) {
+            paths.zapret_dir = PathBuf::from("/srv/../zapret");
+            assert!(render_strategy_config(&cfg, &paths).is_err());
+        }
+    }
 
     fn test_paths(root: &std::path::Path) -> AppPaths {
         AppPaths {
@@ -5204,34 +5217,34 @@ start "zapret" /min "%BIN%winws.exe" --wf-tcp=80,443 --wf-udp=443 ^
     }
 
     #[test]
-    fn window_tray_settings_default_true_and_persist_across_reloads() {
+    fn window_tray_defaults_and_overrides_persist_across_reloads() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = test_paths(dir.path());
         let mgr = AppManager::new(paths.clone());
 
         let initial = mgr.get_state();
         assert!(initial.close_to_tray);
-        assert!(initial.minimize_to_tray);
+        assert!(!initial.minimize_to_tray);
         assert_eq!(mgr.window_prefs().0, true);
-        assert_eq!(mgr.window_prefs().1, true);
+        assert!(!mgr.window_prefs().1);
 
         let updated = mgr
             .update_settings(SettingsPatch {
                 close_to_tray: Some(false),
-                minimize_to_tray: Some(false),
+                minimize_to_tray: Some(true),
                 ..Default::default()
             })
             .expect("update window tray settings");
         assert!(!updated.close_to_tray);
-        assert!(!updated.minimize_to_tray);
+        assert!(updated.minimize_to_tray);
         assert_eq!(mgr.window_prefs().0, false);
-        assert_eq!(mgr.window_prefs().1, false);
+        assert!(mgr.window_prefs().1);
 
         // Reload fresh AppManager from state.json and confirm persistence
         let reloaded = AppManager::new(paths);
         let rs = reloaded.get_state();
         assert!(!rs.close_to_tray);
-        assert!(!rs.minimize_to_tray);
+        assert!(rs.minimize_to_tray);
     }
 
     #[test]

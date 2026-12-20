@@ -1001,7 +1001,7 @@ pub struct AppState {
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub minimize_to_tray: bool,
     pub next_check_at: Option<u64>,
     pub checked_at: Option<u64>,
@@ -1077,7 +1077,7 @@ impl Default for AppState {
             autostart: false,
             start_minimized: false,
             close_to_tray: true,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             next_check_at: None,
             checked_at: None,
             active_strategy: String::new(),
