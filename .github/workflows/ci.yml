@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, vorflux/exe-preview]
   pull_request:
     branches: [main]
 
@@ -99,10 +99,29 @@ jobs:
           }
 
       - name: Attach Windows executable
-        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/vorflux/exe-preview')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zhub-windows-x64
           path: target/release/zhub.exe
           if-no-files-found: error
           retention-days: 14
+
+  preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/vorflux/exe-preview' && github.repository == 'thedorik002/zhubtest'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish tested Windows EXE as a separate preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name zhub-windows-x64
+          test -s zhub.exe
+          tag="v1.0.1-preview.${GITHUB_RUN_NUMBER}"
+          printf 'Windows x64. Восстановление окна и файлов Zapret 2. Для запуска без GPU: `zhub.exe --safe-window`.\n\nSHA256: %s\n' "$(sha256sum zhub.exe | cut -d ' ' -f1)" > notes.md
+          gh release create "$tag" zhub.exe --target "$GITHUB_SHA" --prerelease --title "ZHub $tag — Windows x64" --notes-file notes.md
