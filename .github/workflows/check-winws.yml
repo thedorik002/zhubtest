@@ -1,0 +1,21 @@
+name: Offline classic preset validation
+on:
+  push:
+    branches: [vorflux/check-winws-params]
+permissions:
+  contents: read
+jobs:
+  validation:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify official Windows package
+        run: |
+          Invoke-WebRequest https://github.com/bol-van/zapret/releases/download/v72.13/zapret-v72.13.zip -OutFile zapret.zip
+          if ((Get-FileHash zapret.zip).Hash -ne 'c493e33a0dc4eba23a8686efdaba55f59755ad6ade3564aebd9d13f4c65e2e0c') { throw 'Checksum mismatch' }
+          Expand-Archive zapret.zip -DestinationPath package
+      - name: Check 18 presets in three list modes without capture
+        run: cargo run --locked -p zhub-core --example check_winws -- package/zapret-v72.13/binaries/windows-x86_64/winws.exe
