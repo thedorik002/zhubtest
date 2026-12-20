@@ -31,6 +31,14 @@ jobs:
       - run: npm --prefix ui ci
       - run: npm --prefix ui run build
       - run: cargo build --release --locked -p zhub-tauri --bin zhub --features custom-protocol
+      - name: Save EXE for download if publishing fails
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zhub-windows-x64
+          path: target/release/zhub.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Publish standalone EXE
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,4 +47,27 @@ jobs:
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $tag = "v$version.$env:GITHUB_RUN_ID"
-          gh release create $tag $exe --target $env:GITHUB_SHA --prerelease --title "ZHub $tag — Windows x64" --notes "Быстрая сборка без тестов. SHA256: $hash"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $release = gh release view $tag --json targetCommitish,isDraft --repo $env:GITHUB_REPOSITORY 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $info = $release | ConvertFrom-Json
+              if ($info.targetCommitish -ne $env:GITHUB_SHA) { throw 'Unexpected release target' }
+              if (!$info.isDraft) { exit 0 }
+            } else {
+              gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "ZHub $tag — Windows x64" --notes "Быстрая сборка без тестов. SHA256: $hash"
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning 'Cannot create a draft release'
+                Start-Sleep -Seconds (5 * $attempt)
+                continue
+              }
+            }
+            gh release upload $tag $exe --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -eq 0) {
+              gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease
+              if ($LASTEXITCODE -eq 0) { exit 0 }
+            }
+            Start-Sleep -Seconds (5 * $attempt)
+          }
+          throw 'Release failed. Download zhub-windows-x64 from the run artifacts.'
