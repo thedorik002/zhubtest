@@ -989,6 +989,18 @@ pub fn ensure_fake_bins_extracted(target_dir: &Path) -> ZhubResult<()> {
     Ok(())
 }
 
+// An interrupted extraction can leave an empty file. Only repair bundled
+// runtime files: empty lists are valid and nonempty files may be customized.
+fn ensure_runtime_asset(dest: &Path, bundled: &[u8]) -> ZhubResult<()> {
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if !meta.is_file() || meta.len() != 0 => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(ZhubError::Io(e)),
+    }
+    crate::platform::atomic_write_bytes(dest, bundled, false)
+}
+
 pub fn ensure_zapret2_assets_extracted(
     lua_dir: &Path,
     lists_dir: &Path,
@@ -1006,13 +1018,7 @@ pub fn ensure_zapret2_assets_extracted(
             continue;
         }
         let dest = lua_dir.join(name);
-        match std::fs::symlink_metadata(&dest) {
-            Ok(_) => continue,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                std::fs::write(&dest, file.contents())?;
-            }
-            Err(e) => return Err(ZhubError::Io(e)),
-        }
+        ensure_runtime_asset(&dest, file.contents())?;
     }
 
     for file in ZAPRET2_LISTS_DIR.files() {
@@ -1051,13 +1057,7 @@ pub fn ensure_zapret2_assets_extracted(
             continue;
         }
         let dest = fake_dir.join(name);
-        match std::fs::symlink_metadata(&dest) {
-            Ok(_) => continue,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                std::fs::write(&dest, file.contents())?;
-            }
-            Err(e) => return Err(ZhubError::Io(e)),
-        }
+        ensure_runtime_asset(&dest, file.contents())?;
     }
 
     Ok(())
@@ -1280,6 +1280,30 @@ mod tests {
             .count();
         assert_eq!(z2_fake_count, 28);
         assert!(fake_dir.join("dns.bin").is_file(), "missing dns.bin fake");
+    }
+
+    #[test]
+    fn repairs_empty_runtime_assets_without_overwriting_user_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lua = tmp.path().join("lua");
+        let lists = tmp.path().join("lists");
+        let fake = tmp.path().join("fake");
+        let extract = || ensure_zapret2_assets_extracted(&lua, &lists, &fake).unwrap();
+        extract();
+        let script = lua.join("blobs.lua");
+        let binary = fake.join("dns.bin");
+        let expected = [std::fs::read(&script).unwrap(), std::fs::read(&binary).unwrap()];
+        let list = lists.join("list-general.txt");
+        let custom = lua.join("quic-upgrade.lua");
+        for file in [&script, &binary, &list] {
+            std::fs::write(file, b"").unwrap();
+        }
+        std::fs::write(&custom, b"custom").unwrap();
+        extract();
+        assert_eq!(std::fs::read(script).unwrap(), expected[0]);
+        assert_eq!(std::fs::read(binary).unwrap(), expected[1]);
+        assert!(std::fs::read(list).unwrap().is_empty());
+        assert_eq!(std::fs::read(custom).unwrap(), b"custom");
     }
 
     #[test]

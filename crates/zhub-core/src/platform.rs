@@ -1615,6 +1615,11 @@ pub fn start_zapret2_process_with_settings(
     start_zapret2_scoped(paths, raw_preset, game_settings, None)
 }
 
+#[cfg(any(windows, test))]
+fn retry_winws2_start(code: Option<i32>, retried: bool) -> bool {
+    code == Some(34) && !retried
+}
+
 pub(crate) fn start_zapret2_scoped(
     paths: &AppPaths,
     raw_preset: &str,
@@ -1698,8 +1703,6 @@ pub(crate) fn start_zapret2_scoped(
             Err(_) => (Stdio::null(), Stdio::null()),
         };
 
-        let job_handle = create_kill_on_close_job()?;
-
         let mut cmd = Command::new(&winws2_path);
         cmd.args(&args)
             .current_dir(&paths.fake_dir)
@@ -1716,49 +1719,44 @@ pub(crate) fn start_zapret2_scoped(
             }
         }
 
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                unsafe {
-                    windows_sys::Win32::Foundation::CloseHandle(job_handle as HANDLE);
-                }
-                return Err(ZhubError::Platform(format!(
-                    "Failed to launch winws2.exe: {e}"
-                )));
-            }
+        let mut guard = WinwsProcessGuard {
+            child: None,
+            job_handle: create_kill_on_close_job()?,
         };
-
-        unsafe {
-            let assigned = AssignProcessToJobObject(
-                job_handle as HANDLE,
-                child.as_raw_handle() as HANDLE,
-            );
-            if assigned == 0 {
-                let _ = child.kill();
-                let _ = child.wait();
-                windows_sys::Win32::Foundation::CloseHandle(job_handle as HANDLE);
+        let mut retried = false;
+        'launch: loop {
+            let child = cmd.spawn().map_err(|e| {
+                ZhubError::Platform(format!("Failed to launch winws2.exe: {e}"))
+            })?;
+            let handle = guard.job_handle as HANDLE;
+            let child = guard.child.insert(child);
+            if unsafe { AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE) } == 0 {
                 return Err(ZhubError::Platform(
                     "AssignProcessToJobObject failed for winws2.exe".to_string(),
                 ));
             }
-        }
 
-        for _ in 0..5 {
-            if let Ok(Some(status)) = child.try_wait() {
-                unsafe {
-                    windows_sys::Win32::Foundation::CloseHandle(job_handle as HANDLE);
+            for _ in 0..5 {
+                if let Some(status) = child.try_wait()? {
+                    if retry_winws2_start(status.code(), retried) {
+                        retried = true;
+                        std::thread::sleep(Duration::from_millis(750));
+                        continue 'launch;
+                    }
+                    let detail = read_log_tail(&log_path);
+                    let detail = if detail.is_empty() {
+                        format!("see {}", log_path.display())
+                    } else {
+                        detail.chars().take(300).collect()
+                    };
+                    return Err(ZhubError::Platform(format!(
+                        "winws2.exe exited immediately with status {status}: {detail}"
+                    )));
                 }
-                return Err(ZhubError::Platform(format!(
-                    "winws2.exe exited immediately with status {status}"
-                )));
+                std::thread::sleep(Duration::from_millis(50));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            return Ok(Some(guard));
         }
-
-        Ok(Some(WinwsProcessGuard {
-            child: Some(child),
-            job_handle,
-        }))
     }
 
     #[cfg(not(windows))]
@@ -3595,6 +3593,14 @@ mod tests {
 
         assert_eq!(parse_autostart_desktop_entry(""), (false, false));
         assert_eq!(parse_autostart_desktop_entry("# Exec=/usr/bin/zhub\n"), (false, false));
+    }
+
+    #[test]
+    fn winws2_retries_only_the_first_exit_34() {
+        assert!(retry_winws2_start(Some(34), false));
+        assert!(!retry_winws2_start(Some(34), true));
+        assert!(!retry_winws2_start(Some(1), false));
+        assert!(!retry_winws2_start(None, false));
     }
 
     #[test]
