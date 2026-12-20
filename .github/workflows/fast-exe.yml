@@ -1,0 +1,32 @@
+name: Direct Windows EXE
+on:
+  push:
+    branches: [vorflux/exe-preview]
+permissions:
+  contents: write
+jobs:
+  exe:
+    if: github.repository == 'thedorik002/zhubtest'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui run build
+      - run: cargo build --release --locked -p zhub-tauri --bin zhub --features custom-protocol
+      - name: Publish standalone EXE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = 'target/release/zhub.exe'
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version.$env:GITHUB_RUN_ID"
+          gh release create $tag $exe --target $env:GITHUB_SHA --prerelease --title "ZHub $tag — Windows x64" --notes "Быстрая сборка без тестов. SHA256: $hash"
