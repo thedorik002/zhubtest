@@ -1404,13 +1404,11 @@ pub(crate) fn start_zapret_scoped(
         paths.ensure_dirs()?;
         let args = scoped_winws_args(paths, &winws_path, args, scope)?;
         let log_path = paths.data_dir.join("winws.log");
-        let (stdout_cfg, stderr_cfg) = match File::create(&log_path) {
-            Ok(f) => match f.try_clone() {
-                Ok(f2) => (Stdio::from(f), Stdio::from(f2)),
-                Err(_) => (Stdio::from(f), Stdio::null()),
-            },
-            Err(_) => (Stdio::null(), Stdio::null()),
-        };
+        let log = File::create(&log_path).ok();
+        let stderr_cfg = log.as_ref().and_then(|f| f.try_clone().ok())
+            .map(Stdio::from).unwrap_or_else(Stdio::null);
+        let logging = log.is_some();
+        let stdout_cfg = log.map(Stdio::from).unwrap_or_else(Stdio::null);
 
         let job_handle = create_kill_on_close_job()?;
 
@@ -1462,8 +1460,14 @@ pub(crate) fn start_zapret_scoped(
                 unsafe {
                     windows_sys::Win32::Foundation::CloseHandle(job_handle as HANDLE);
                 }
+                drop(cmd);
+                let detail = if logging {
+                    winws_failure_detail(&log_path)
+                } else {
+                    "не удалось создать winws.log".to_owned()
+                };
                 return Err(ZhubError::Platform(format!(
-                    "winws.exe exited immediately with status {status}"
+                    "winws.exe exited immediately with status {status}: {detail}"
                 )));
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1998,6 +2002,41 @@ fn strip_ansi_escapes(text: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+// Keep the latest failed start even when a scan immediately starts another preset.
+#[cfg(any(windows, test))]
+fn winws_failure_detail(path: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let read_tail = || -> std::io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        let offset = file.metadata()?.len().saturating_sub(8192);
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(8192).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let Ok(bytes) = read_tail() else {
+        return "не удалось прочитать winws.log".to_owned();
+    };
+    let text = strip_ansi_escapes(&String::from_utf8_lossy(&bytes));
+    let text = text.trim();
+    let _ = atomic_write_bytes(&path.with_file_name("winws-last-error.log"), text.as_bytes(), false);
+    if text.is_empty() {
+        return "winws.log пуст".to_owned();
+    }
+    let mut lines = text.lines().rev().filter(|line| !line.trim().is_empty());
+    let last = lines.next().unwrap_or_default();
+    let detail = lines.find(|line| {
+        let line = line.to_ascii_lowercase();
+        ["error", "failed", "invalid", "cannot", "unknown", "not found"]
+            .iter().any(|word| line.contains(*word))
+    });
+    let summary = match detail {
+        Some(reason) if reason != last => format!("{last} | {reason}"),
+        _ => last.to_owned(),
+    };
+    summary.chars().take(320).collect()
 }
 
 #[cfg_attr(all(windows, test), allow(dead_code))]
@@ -3593,6 +3632,18 @@ mod tests {
 
         assert_eq!(parse_autostart_desktop_entry(""), (false, false));
         assert_eq!(parse_autostart_desktop_entry("# Exec=/usr/bin/zhub\n"), (false, false));
+    }
+
+    #[test]
+    fn winws_error_survives_subsequent_launch() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("winws.log");
+        fs::write(&path, b"version\xff\n\x1b[31mfile not found\x1b[0m\n").unwrap();
+        assert_eq!(winws_failure_detail(&path), "file not found");
+        fs::write(&path, b"success").unwrap();
+        let saved = fs::read_to_string(tmp.path().join("winws-last-error.log")).unwrap();
+        assert!(saved.ends_with("file not found"));
+        assert!(!saved.contains('\x1b'));
     }
 
     #[test]

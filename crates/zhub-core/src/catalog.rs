@@ -925,7 +925,7 @@ fn classic_alt(entry: &EmbeddedStrategy) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn windows_alt_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResult<String> {
+fn windows_classic_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResult<String> {
     use crate::zapret_config::{parse_config, render_linux_config};
     let raw = String::from_utf8_lossy(entry.bytes);
     let prepared = prepare_strategy_text(&raw, saved.unwrap_or_default());
@@ -936,15 +936,20 @@ fn windows_alt_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResu
             return Ok(text.to_owned());
         }
     }
+    let alt = classic_alt(entry);
     for rule in &mut cfg.rules {
+        if rule.ipset_file == "ipset-game.txt" {
+            rule.ipset_file = "ipset-all.txt".to_owned();
+        }
+        if !alt {
+            continue;
+        }
         if rule.hostlist_file == "zapret-hosts-user.txt" {
             rule.hostlist_file = match (rule.protocol.as_str(), rule.ports.as_str()) {
                 ("tcp", "443") => "list-google.txt",
                 ("tcp", "80,443") | ("udp", "443") => crate::zapret_config::ALT_GENERAL,
                 _ => continue,
             }.to_owned();
-        } else if rule.ipset_file == "ipset-game.txt" {
-            rule.ipset_file = "ipset-all.txt".to_owned();
         } else if rule.protocol == "udp" && rule.ports == "443" && rule.hostlist_mode == "none" {
             // The second UDP 443 profile is scoped to the configured IP set.
             rule.hostlist_mode = "ipset".to_owned();
@@ -955,10 +960,10 @@ fn windows_alt_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResu
 }
 
 #[cfg(windows)]
-pub(crate) fn upgrade_saved_alt(id: &str, text: String) -> ZhubResult<String> {
+pub(crate) fn upgrade_saved_classic(id: &str, text: String) -> ZhubResult<String> {
     if text.contains("ipset-game.txt") {
-        if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && classic_alt(s)) {
-            return windows_alt_config(entry, Some(&text));
+        if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && s.engine == "zapret1") {
+            return windows_classic_config(entry, Some(&text));
         }
     }
     Ok(text)
@@ -967,8 +972,8 @@ pub(crate) fn upgrade_saved_alt(id: &str, text: String) -> ZhubResult<String> {
 pub fn read_strategy_text(id: &str, custom_dir: Option<&Path>) -> ZhubResult<String> {
     if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id) {
         #[cfg(windows)]
-        if classic_alt(entry) {
-            return windows_alt_config(entry, None);
+        if entry.engine == "zapret1" {
+            return windows_classic_config(entry, None);
         }
         return Ok(String::from_utf8_lossy(entry.bytes).into_owned());
     }
@@ -1027,13 +1032,7 @@ pub fn ensure_fake_bins_extracted(target_dir: &Path) -> ZhubResult<()> {
                 continue;
             }
             let dest = target_dir.join(name);
-            match std::fs::symlink_metadata(&dest) {
-                Ok(_) => continue,
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    std::fs::write(&dest, file.contents())?;
-                }
-                Err(e) => return Err(ZhubError::Io(e)),
-            }
+            ensure_runtime_asset(&dest, file.contents())?;
         }
     }
     Ok(())
@@ -1357,13 +1356,24 @@ mod tests {
     }
 
     #[test]
+    fn classic_presets_only_reference_the_managed_ip_set() {
+        for entry in builtin_strategies().iter().filter(|s| s.engine == "zapret1") {
+            let rendered = windows_classic_config(entry, None).unwrap();
+            assert!(!rendered.contains("ipset-game.txt"), "{}", entry.name);
+            if String::from_utf8_lossy(entry.bytes).contains("ipset-game.txt") {
+                assert!(rendered.contains("ipset-all.txt"), "{}", entry.name);
+            }
+        }
+    }
+
+    #[test]
     fn classic_alts_keep_google_separate_and_preserve_custom_lists() {
         use crate::zapret_config::{compile_winws_args, parse_config, render_linux_config};
         let dir = Path::new("lists");
         let mut count = 0;
         for entry in builtin_strategies().iter().filter(|s| classic_alt(s)) {
             count += 1;
-            let fixed = windows_alt_config(entry, None).unwrap();
+            let fixed = windows_classic_config(entry, None).unwrap();
             let (cfg, _) = parse_config(&fixed).unwrap();
             let args = compile_winws_args(&cfg, dir, dir, dir).unwrap();
             let uses = |name: &str| args.iter().filter(|arg| arg.ends_with(name)).count();
@@ -1374,9 +1384,9 @@ mod tests {
             assert_eq!(uses("ipset-all.txt"), 3);
             let old = prepare_strategy_text(&String::from_utf8_lossy(entry.bytes), "");
             let old = render_linux_config(&parse_config(&old).unwrap().0, "/opt/zapret").unwrap();
-            assert_eq!(windows_alt_config(entry, Some(&old)).unwrap(), fixed);
+            assert_eq!(windows_classic_config(entry, Some(&old)).unwrap(), fixed);
             let edited = format!("{old}# custom\n");
-            assert_eq!(windows_alt_config(entry, Some(&edited)).unwrap(), edited);
+            assert_eq!(windows_classic_config(entry, Some(&edited)).unwrap(), edited);
         }
         assert_eq!(count, 13);
     }

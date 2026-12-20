@@ -731,7 +731,7 @@ impl AppManager {
                 if !text.trim().is_empty() {
                     #[cfg(windows)]
                     if active_engine == "zapret1" {
-                        return catalog::upgrade_saved_alt(&active_id, text);
+                        return catalog::upgrade_saved_classic(&active_id, text);
                     }
                     return Ok(text);
                 }
