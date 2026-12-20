@@ -213,7 +213,7 @@ export function ZapretBanner() {
             type="button"
             disabled={singboxBusy || installing || Boolean(state.busy) || Boolean(state.tunnel_started_at)}
             onClick={() => void installSingbox()}
-            className="btn-primary shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]"
+            className="btn-secondary shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:shadow-[var(--focus-ring)]"
           >
             {singboxBusy ? (
               <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.6} aria-hidden="true" />
