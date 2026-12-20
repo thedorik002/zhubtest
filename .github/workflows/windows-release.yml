@@ -1,0 +1,43 @@
+name: Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [vorflux/windows-release]
+    paths: [.github/workflows/windows-release.yml]
+
+permissions:
+  contents: read
+
+concurrency: windows-exe-release
+
+jobs:
+  release:
+    if: github.repository == 'thedorik002/zhubtest' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/vorflux/windows-release')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: main
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui test
+      - run: ./windows/build-rust.ps1
+      - name: Publish tested x64 executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify build commit' }
+          $hash = (Get-FileHash dist/zhub.exe -Algorithm SHA256).Hash
+          gh release create "v$version" dist/zhub.exe --target $commit --title "ZHub $version — Windows x64" --notes "Windows x64. Run zhub.exe as administrator. SHA256: $hash"
