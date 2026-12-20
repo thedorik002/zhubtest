@@ -918,8 +918,58 @@ pub fn list_strategies(custom_dir: Option<&Path>) -> Vec<StrategyItem> {
     items
 }
 
+// Keep IDs based on the original bytes so saved selections and favorites survive.
+#[cfg(any(windows, test))]
+fn classic_alt(entry: &EmbeddedStrategy) -> bool {
+    entry.engine == "zapret1" && entry.name.to_ascii_lowercase().contains("_alt")
+}
+
+#[cfg(any(windows, test))]
+fn windows_alt_config(entry: &EmbeddedStrategy, saved: Option<&str>) -> ZhubResult<String> {
+    use crate::zapret_config::{parse_config, render_linux_config};
+    let raw = String::from_utf8_lossy(entry.bytes);
+    let prepared = prepare_strategy_text(&raw, saved.unwrap_or_default());
+    let (mut cfg, _) = parse_config(&prepared)?;
+    if let Some(text) = saved {
+        // Upgrade only the exact configuration emitted by earlier versions.
+        if text != render_linux_config(&cfg, "/opt/zapret")? {
+            return Ok(text.to_owned());
+        }
+    }
+    for rule in &mut cfg.rules {
+        if rule.hostlist_file == "zapret-hosts-user.txt" {
+            rule.hostlist_file = match (rule.protocol.as_str(), rule.ports.as_str()) {
+                ("tcp", "443") => "list-google.txt",
+                ("tcp", "80,443") | ("udp", "443") => crate::zapret_config::ALT_GENERAL,
+                _ => continue,
+            }.to_owned();
+        } else if rule.ipset_file == "ipset-game.txt" {
+            rule.ipset_file = "ipset-all.txt".to_owned();
+        } else if rule.protocol == "udp" && rule.ports == "443" && rule.hostlist_mode == "none" {
+            // The second UDP 443 profile is scoped to the configured IP set.
+            rule.hostlist_mode = "ipset".to_owned();
+            rule.ipset_file = "ipset-all.txt".to_owned();
+        }
+    }
+    render_linux_config(&cfg, "/opt/zapret")
+}
+
+#[cfg(windows)]
+pub(crate) fn upgrade_saved_alt(id: &str, text: String) -> ZhubResult<String> {
+    if text.contains("ipset-game.txt") {
+        if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id && classic_alt(s)) {
+            return windows_alt_config(entry, Some(&text));
+        }
+    }
+    Ok(text)
+}
+
 pub fn read_strategy_text(id: &str, custom_dir: Option<&Path>) -> ZhubResult<String> {
     if let Some(entry) = builtin_strategies().iter().find(|s| s.id == id) {
+        #[cfg(windows)]
+        if classic_alt(entry) {
+            return windows_alt_config(entry, None);
+        }
         return Ok(String::from_utf8_lossy(entry.bytes).into_owned());
     }
 
@@ -1304,6 +1354,31 @@ mod tests {
         assert_eq!(std::fs::read(binary).unwrap(), expected[1]);
         assert!(std::fs::read(list).unwrap().is_empty());
         assert_eq!(std::fs::read(custom).unwrap(), b"custom");
+    }
+
+    #[test]
+    fn classic_alts_keep_google_separate_and_preserve_custom_lists() {
+        use crate::zapret_config::{compile_winws_args, parse_config, render_linux_config};
+        let dir = Path::new("lists");
+        let mut count = 0;
+        for entry in builtin_strategies().iter().filter(|s| classic_alt(s)) {
+            count += 1;
+            let fixed = windows_alt_config(entry, None).unwrap();
+            let (cfg, _) = parse_config(&fixed).unwrap();
+            let args = compile_winws_args(&cfg, dir, dir, dir).unwrap();
+            let uses = |name: &str| args.iter().filter(|arg| arg.ends_with(name)).count();
+            assert_eq!(uses("list-google.txt"), 1, "{}", entry.name);
+            assert_eq!(uses("list-general.txt"), 2);
+            assert_eq!(uses("zapret-hosts-user.txt"), 2);
+            assert_eq!(uses("ipset-game.txt"), 0);
+            assert_eq!(uses("ipset-all.txt"), 3);
+            let old = prepare_strategy_text(&String::from_utf8_lossy(entry.bytes), "");
+            let old = render_linux_config(&parse_config(&old).unwrap().0, "/opt/zapret").unwrap();
+            assert_eq!(windows_alt_config(entry, Some(&old)).unwrap(), fixed);
+            let edited = format!("{old}# custom\n");
+            assert_eq!(windows_alt_config(entry, Some(&edited)).unwrap(), edited);
+        }
+        assert_eq!(count, 13);
     }
 
     #[test]

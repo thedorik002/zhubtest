@@ -1021,7 +1021,12 @@ where
             } else {
                 rule.hostlist_file.as_str()
             };
-            tokens.push(format!("--hostlist={}", list_path(name)));
+            if expand_placeholders && name == ALT_GENERAL {
+                tokens.push(format!("--hostlist={}", list_path("list-general.txt")));
+                tokens.push(format!("--hostlist={}", list_path("zapret-hosts-user.txt")));
+            } else {
+                tokens.push(format!("--hostlist={}", list_path(name)));
+            }
         }
         "auto_hostlist" => {
             let name = if rule.hostlist_file.is_empty() {
@@ -1188,6 +1193,10 @@ pub fn render_linux_config(cfg: &ZapretConfig, zapret_root: &str) -> ZhubResult<
     ];
     Ok(lines.join("\n"))
 }
+
+// V1 persists a single filename per rule. Expand this internal marker only
+// when building runtime arguments, so saving cannot discard either list.
+pub(crate) const ALT_GENERAL: &str = "zhub-alt-general.txt";
 
 pub fn compile_winws_args(
     cfg: &ZapretConfig,

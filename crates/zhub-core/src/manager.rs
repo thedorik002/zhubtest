@@ -729,6 +729,10 @@ impl AppManager {
         if live_path.is_file() {
             if let Ok(text) = std::fs::read_to_string(&live_path) {
                 if !text.trim().is_empty() {
+                    #[cfg(windows)]
+                    if active_engine == "zapret1" {
+                        return catalog::upgrade_saved_alt(&active_id, text);
+                    }
                     return Ok(text);
                 }
             }
