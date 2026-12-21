@@ -5355,7 +5355,7 @@ dependencies = [
 
 [[package]]
 name = "zhub-core"
-version = "1.0.2-preview"
+version = "1.0.3-preview"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5398,7 +5398,7 @@ dependencies = [
 
 [[package]]
 name = "zhub-daemon"
-version = "1.0.2-preview"
+version = "1.0.3-preview"
 dependencies = [
  "hex",
  "hmac",
@@ -5416,7 +5416,7 @@ dependencies = [
 
 [[package]]
 name = "zhub-tauri"
-version = "1.0.2-preview"
+version = "1.0.3-preview"
 dependencies = [
  "rustls",
  "serde",
