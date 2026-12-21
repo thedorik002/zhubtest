@@ -39,6 +39,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Check normal and recovery windows before publishing
+        run: ./scripts/check-windows-startup.ps1
       - name: Publish standalone EXE
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,7 +58,7 @@ jobs:
               if ($info.targetCommitish -ne $env:GITHUB_SHA) { throw 'Unexpected release target' }
               if (!$info.isDraft) { exit 0 }
             } else {
-              gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "ZHub $tag — Windows x64" --notes "Быстрая сборка без тестов. SHA256: $hash"
+              gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "ZHub $tag — Windows x64" --notes "Предварительная сборка Windows x64. SHA256: $hash"
               if ($LASTEXITCODE -ne 0) {
                 Write-Warning 'Cannot create a draft release'
                 Start-Sleep -Seconds (5 * $attempt)

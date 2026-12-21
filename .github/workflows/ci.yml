@@ -74,33 +74,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($mode in @('normal', 'recovery')) {
-            $options = @{ FilePath = 'target/release/zhub.exe'; PassThru = $true }
-            if ($mode -eq 'recovery') { $options.ArgumentList = '--safe-window' }
-            $app = Start-Process @options
-            try {
-              $timer = [Diagnostics.Stopwatch]::StartNew()
-              $visibleSince = $null
-              while ($timer.Elapsed.TotalSeconds -lt 45) {
-                $app.Refresh()
-                if ($app.HasExited) { throw "ZHub exited: $($app.ExitCode)" }
-                if ($app.MainWindowHandle -ne 0 -and $app.Responding) {
-                  if ($null -eq $visibleSince) {
-                    $visibleSince = $timer.Elapsed
-                    $handle = $app.MainWindowHandle
-                  }
-                  if ($app.MainWindowHandle -ne $handle) { throw 'Window was recreated' }
-                  if (($timer.Elapsed - $visibleSince).TotalSeconds -ge 8) { break }
-                } elseif ($null -ne $visibleSince) { throw 'Window disappeared or hung' }
-                Start-Sleep -Milliseconds 250
-              }
-              if ($timer.Elapsed.TotalSeconds -ge 45) { throw "No stable $mode window" }
-              Write-Host "Stable $mode window"
-            } finally {
-              Get-Content "$env:LOCALAPPDATA/zhub/window-startup.log" -ErrorAction SilentlyContinue
-              if (!$app.HasExited) { $app.Kill($true); $app.WaitForExit(5000) }
-            }
-          }
+          ./scripts/check-windows-startup.ps1
 
       - name: Attach Windows executable
         if: runner.os == 'Windows'
