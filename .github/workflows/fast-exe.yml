@@ -3,7 +3,7 @@ on:
   push:
     branches: [vorflux/exe-preview]
 permissions:
-  contents: write
+  contents: read
 jobs:
   exe:
     if: github.repository == 'thedorik002/zhubtest'
@@ -37,10 +37,39 @@ jobs:
           name: zhub-windows-x64
           path: target/release/zhub.exe
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
           compression-level: 0
-      - name: Check normal and recovery windows before publishing
+
+  check-window:
+    needs: exe
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: zhub-windows-x64
+          path: target/release
+      - name: Check normal and recovery windows
         run: ./scripts/check-windows-startup.ps1
+
+  publish:
+    needs: check-window
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: zhub-windows-x64
+          path: target/release
       - name: Publish standalone EXE
         env:
           GH_TOKEN: ${{ github.token }}

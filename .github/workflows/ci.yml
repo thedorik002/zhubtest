@@ -70,12 +70,6 @@ jobs:
       - name: Build desktop app and daemon
         run: cargo build --release --locked -p zhub-tauri -p zhub-daemon --features zhub-tauri/custom-protocol
 
-      - name: Check normal and recovery windows on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./scripts/check-windows-startup.ps1
-
       - name: Attach Windows executable
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -83,7 +77,23 @@ jobs:
           name: zhub-windows-x64
           path: target/release/zhub.exe
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
+
+  check-window:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: zhub-windows-x64
+          path: target/release
+      - name: Check normal and recovery windows
+        run: ./scripts/check-windows-startup.ps1
 
   profiles:
     runs-on: windows-latest
