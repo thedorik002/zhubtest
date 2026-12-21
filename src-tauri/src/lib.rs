@@ -1,4 +1,6 @@
 mod daemon_client;
+#[cfg(windows)]
+mod windows_instance;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1860,8 +1862,23 @@ pub fn run() {
         .with_env_filter(env_filter)
         .try_init();
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    #[cfg(windows)]
+    let (_instance_guard, activation) = match windows_instance::claim() {
+        Ok(windows_instance::Launch::Primary(guard, event)) => (Some(guard), Some(event)),
+        Ok(windows_instance::Launch::Forwarded) => return,
+        Ok(windows_instance::Launch::Legacy) => (None, None),
+        Err(err) => {
+            window_log(&format!("instance check failed: {err}"));
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let use_plugin = activation.is_none();
+    #[cfg(not(windows))]
+    let use_plugin = true;
+    let mut builder = tauri::Builder::default();
+    if use_plugin {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|arg| arg == "--minimized") {
                 return;
             }
@@ -1876,9 +1893,11 @@ pub fn run() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             });
-        }))
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let manager = AppManager::new(AppPaths::discover());
             let daemon = LinuxDaemonClient::new();
             let shutdown_flag = Arc::new(AtomicBool::new(false));
@@ -1893,6 +1912,10 @@ pub fn run() {
             app.manage(daemon.clone());
             app.manage(ShutdownFlag(shutdown_flag.clone()));
             app.manage(WindowLifecycle(lifecycle.clone()));
+            #[cfg(windows)]
+            if let Some(event) = activation {
+                windows_instance::listen(event, app.handle().clone());
+            }
 
             // On Linux, probe zhub-daemon immediately so the first get_state sees
             // live daemon state and we avoid starting a duplicate local scheduler/TG proxy.
