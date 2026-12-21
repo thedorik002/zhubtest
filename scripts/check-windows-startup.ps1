@@ -1,3 +1,33 @@
+# Process.MainWindowHandle can change when WebView2 opens an auxiliary window.
+# Track the visible Tauri window by process and configured title instead.
+$title = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).app.windows[0].title
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ZHubWindow {
+    private delegate bool Visit(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hwnd);
+    public static IntPtr Find(uint pid, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, data) => {
+            GetWindowThreadProcessId(hwnd, out uint owner);
+            if (owner != pid || !IsWindowVisible(hwnd)) return true;
+            var text = new StringBuilder(256);
+            GetWindowText(hwnd, text, text.Capacity);
+            if (text.ToString() != title || IsHungAppWindow(hwnd)) return true;
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+
 foreach ($mode in @('normal', 'recovery')) {
   $options = @{ FilePath = 'target/release/zhub.exe'; PassThru = $true }
   if ($mode -eq 'recovery') { $options.ArgumentList = '--safe-window' }
@@ -9,12 +39,13 @@ foreach ($mode in @('normal', 'recovery')) {
     while ($timer.Elapsed.TotalSeconds -lt 45) {
       $app.Refresh()
       if ($app.HasExited) { throw "ZHub exited: $($app.ExitCode)" }
-      if ($app.MainWindowHandle.ToInt64() -ne 0 -and $app.Responding) {
+      $current = [ZHubWindow]::Find($app.Id, $title)
+      if ($current -ne [IntPtr]::Zero) {
         if ($null -eq $visibleSince) {
           $visibleSince = $timer.Elapsed
-          $handle = $app.MainWindowHandle
+          $handle = $current
         }
-        if ($app.MainWindowHandle -ne $handle) { throw 'Window was recreated' }
+        if ($current -ne $handle) { throw 'Window was recreated' }
         if (($timer.Elapsed - $visibleSince).TotalSeconds -ge 8) { break }
       } elseif ($null -ne $visibleSince) { throw 'Window disappeared or hung' }
       Start-Sleep -Milliseconds 250
