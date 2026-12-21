@@ -240,6 +240,35 @@ pub(crate) fn vpn_only(
     Ok(cfg)
 }
 
+pub(crate) fn process_match(process: String) -> (&'static str, String) {
+    // sing-box compares process_name and process_path case-sensitively even on
+    // Windows. Match the entire path or just its final component. All user
+    // input is escaped, the user cannot provide executable regular expressions.
+    #[cfg(windows)]
+    let (key, value) = {
+        let path = process.replace('/', "\\");
+        let prefix = if path.contains('\\') {
+            r"(?i)^"
+        } else {
+            r"(?i)(^|[\\/])"
+        };
+        (
+            "process_path_regex",
+            format!("{prefix}{}$", regex::escape(&path)),
+        )
+    };
+    #[cfg(not(windows))]
+    let (key, value) = (
+        if process.starts_with('/') {
+            "process_path"
+        } else {
+            "process_name"
+        },
+        process,
+    );
+    (key, value)
+}
+
 fn add_process_rules(
     cfg: &mut Value,
     routes: Vec<AppRouteRule>,
@@ -250,31 +279,7 @@ fn add_process_rules(
         .expect("sing-box route template");
     for rule in routes {
         let outbound = output(&rule.route);
-        // sing-box compares process_name and process_path case-sensitively even on
-        // Windows. Match the entire path or just its final component. All user
-        // input is escaped, the user cannot provide executable regular expressions.
-        #[cfg(windows)]
-        let (key, value) = {
-            let path = rule.process.replace('/', "\\");
-            let prefix = if path.contains('\\') {
-                r"(?i)^"
-            } else {
-                r"(?i)(^|[\\/])"
-            };
-            (
-                "process_path_regex",
-                format!("{prefix}{}$", regex::escape(&path)),
-            )
-        };
-        #[cfg(not(windows))]
-        let (key, value) = (
-            if rule.process.starts_with('/') {
-                "process_path"
-            } else {
-                "process_name"
-            },
-            rule.process,
-        );
+        let (key, value) = process_match(rule.process);
         generated.push(json!({ (key): [value], "action": "route", "outbound": outbound }));
     }
     cfg["route"]["find_process"] = json!(true);
@@ -301,15 +306,13 @@ pub(crate) async fn prepare(
         "direct" => "bypass",
         _ => "direct", // The existing marked outbound belongs to Zapret.
     };
-    let bypass = default_route == "direct" || routes.iter().any(|r| r.route == "direct");
+    // Reserve the direct output before starting capture: a later edit must not restart WinWS.
     let mut cfg = vpn::build_singbox_config(profile, &[], None, "direct")?;
     cfg["route"]["final"] = json!(output(default_route));
-    if bypass {
-        cfg["outbounds"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"type":"direct", "tag":"bypass"}));
-    }
+    cfg["outbounds"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"direct", "tag":"bypass"}));
     add_process_rules(&mut cfg, routes, output);
 
     #[cfg(windows)]
@@ -322,11 +325,9 @@ pub(crate) async fn prepare(
         } else {
             CaptureScope::for_config(&mut cfg).await?
         };
-        if bypass {
-            let (relay, outbound) = crate::direct_relay::start().await?;
-            *cfg["outbounds"].as_array_mut().unwrap().last_mut().unwrap() = outbound;
-            scope.bypass = Some(relay);
-        }
+        let (relay, outbound) = crate::direct_relay::start().await?;
+        *cfg["outbounds"].as_array_mut().unwrap().last_mut().unwrap() = outbound;
+        scope.bypass = Some(relay);
         scope
     };
     #[cfg(not(windows))]

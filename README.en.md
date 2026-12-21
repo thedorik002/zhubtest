@@ -88,6 +88,8 @@ The dashboard shows session time and total tunnel traffic. These screenshots use
 
 Start TG WS Proxy on the **Telegram** page and click **Open in Telegram**. To use a phone on the same trusted network, choose **PC + phone on Wi-Fi**. Open the phone link in Telegram and leave the computer on. Keep the link private. It contains the proxy secret.
 
+On iPhone, open the `https://t.me/proxy?...` link in Telegram and confirm the connection. Allow Telegram to access the local network in iOS Settings. For manual setup, choose MTProto and enter the PC’s LAN IPv4 address, port and full secret including `dd`. Do not use `127.0.0.1` or the tunnel address `172.29.209.1`.
+
 </details>
 
 <details>

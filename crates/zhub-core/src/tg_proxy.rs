@@ -199,14 +199,52 @@ pub fn build_proxy_links(host: &str, port: u16, secret: &str) -> (String, String
     (tg_link, tme_link)
 }
 
-/// Detects the primary local LAN IPv4 address via UDP route lookup (no packets sent).
+fn phone_address(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_private() && ip.octets() != [172, 29, 209, 1] // Never advertise zh-tun.
+}
+
+#[cfg(windows)]
+fn windows_lan_address() -> Option<std::net::Ipv4Addr> {
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::*,
+        Networking::WinSock::{AF_INET, IpDadStatePreferred},
+    };
+    // SAFETY: IP Helper allocates NumEntries IPv4 rows. Copy the selected address
+    // before freeing the table. Never return a reference into the table.
+    unsafe {
+        let mut table = std::ptr::null_mut();
+        if GetUnicastIpAddressTable(AF_INET, &mut table) != 0 || table.is_null() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let best = rows.iter().filter_map(|row| {
+            if row.SkipAsSource != 0 || row.DadState != IpDadStatePreferred { return None; }
+            let ip = std::net::Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes());
+            if !phone_address(ip) { return None; }
+            let mut adapter: MIB_IF_ROW2 = std::mem::zeroed();
+            adapter.InterfaceIndex = row.InterfaceIndex;
+            if GetIfEntry2(&mut adapter) != 0 || adapter.OperStatus != 1 { return None; }
+            let priority = match adapter.Type {
+                IF_TYPE_IEEE80211 => 0,
+                IF_TYPE_ETHERNET_CSMACD if adapter.InterfaceAndOperStatusFlags._bitfield & 1 != 0 => 1,
+                _ => return None,
+            };
+            Some((priority, ip))
+        }).min();
+        FreeMibTable(table.cast());
+        best.map(|(_, ip)| ip)
+    }
+}
+
 pub fn detect_lan_ipv4() -> Option<String> {
+    #[cfg(windows)]
+    if let Some(ip) = windows_lan_address() {
+        return Some(ip.to_string());
+    }
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("1.1.1.1:80").ok()?;
     match sock.local_addr().ok()?.ip() {
-        IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local() => {
-            Some(v4.to_string())
-        }
+        IpAddr::V4(ip) if phone_address(ip) => Some(ip.to_string()),
         _ => None,
     }
 }
@@ -893,8 +931,8 @@ impl TgProxyRuntime {
 
     pub fn status(&self, settings: &TgProxySettings) -> TgProxyStatus {
         let (tg_link, tme_link) = build_proxy_links(&settings.host, settings.port, &settings.secret);
-        let lan_ip = detect_lan_ipv4();
         let lan_enabled = settings.host == "0.0.0.0" || settings.host == "::";
+        let lan_ip = if lan_enabled { detect_lan_ipv4() } else { None };
         let (lan_tg_link, lan_tme_link) = if lan_enabled {
             match lan_ip.as_deref() {
                 Some(ip) => {
@@ -1645,6 +1683,17 @@ mod tests {
         let (tg, tme) = build_proxy_links("0.0.0.0", 1443, &"a".repeat(32));
         assert!(tg.starts_with("tg://proxy?server=127.0.0.1&port=1443&secret=ddaaaa"));
         assert!(tme.starts_with("https://t.me/proxy?server=127.0.0.1&port=1443&secret=ddaaaa"));
+    }
+
+    #[test]
+    fn ios_phone_link_uses_lan_and_preserves_dd_in_raw_secret() {
+        for address in ["172.29.209.1", "127.0.0.1", "0.0.0.0", "203.0.113.1"] {
+            assert!(!phone_address(address.parse().unwrap()));
+        }
+        assert!(phone_address("192.168.1.8".parse().unwrap()));
+        let secret = format!("dd{}", "1".repeat(30));
+        let (_, url) = build_proxy_links("192.168.1.8", 1443, &secret);
+        assert_eq!(url, format!("https://t.me/proxy?server=192.168.1.8&port=1443&secret=dd{secret}"));
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! WinDivert's network layer cannot distinguish two outputs of the same
 //! process by PID. Give the explicitly direct sockets their own local ports
 //! outside the Windows default dynamic range, excluded in both directions.
-//! This listener exists only during a split session with direct rules.
+//! This listener exists only during a split session, ready for live direct rules.
 use serde_json::{json, Value};
 use std::{
     io,

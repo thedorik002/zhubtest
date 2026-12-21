@@ -265,21 +265,6 @@ enum ZapretStart {
     V2(String, GameSettings),
 }
 
-#[derive(PartialEq, Eq)]
-struct CombinedPolicy {
-    default_route: String,
-    routes: std::collections::BTreeMap<String, String>,
-}
-
-impl CombinedPolicy {
-    fn new(default_route: &str, rules: &[AppRouteRule]) -> Self {
-        Self {
-            default_route: default_route.into(),
-            routes: rules.iter().map(|r| (r.process.clone(), r.route.clone())).collect(),
-        }
-    }
-}
-
 struct VpnStart {
     scan_proxy: Option<String>,
     id: String,
@@ -288,7 +273,7 @@ struct VpnStart {
     path: std::path::PathBuf,
     bytes: zeroize::Zeroizing<Vec<u8>>,
     scope: Option<crate::combined::CaptureScope>,
-    policy: Option<CombinedPolicy>,
+    live_routes: Option<crate::live_routes::LiveRoutes>,
 }
 
 fn clear_session(st: &mut AppState) {
@@ -830,29 +815,32 @@ impl AppManager {
         if mode != "zapret" && profile.kind == "local-split" {
             return Err(ZhubError::Config("Invalid VPN profile".into()));
         }
-        let policy = Some(CombinedPolicy::new(&st.combined_default_route, &st.combined_rules));
         let (fallback, rules) = crate::combined::effective(mode, &st.combined_default_route, &st.combined_rules);
         let mut scan_proxy = None;
-        let (path, bytes, scope) = if combined {
-            let (mut cfg, scope) = crate::combined::prepare(&profile, rules, &fallback).await?;
-            scan_proxy = Some(crate::combined::add_scan_listener(&mut cfg)?);
-            let bytes = serde_json::to_vec_pretty(&cfg)?;
-            #[cfg(not(test))]
-            platform::check_singbox(&self.paths, &bytes)?;
-            (self.paths.config_dir.join("sing-box.json"), bytes, Some(scope))
-        } else {
-            let (path, bytes) = if matches!(profile.kind.as_str(),"openvpn"|"amneziawg") {
-                self.prepare_vpn_runtime_config(&profile, &rules, &fallback)?
-            } else {
-                let cfg=crate::combined::vpn_only(&profile,rules,&fallback)?;
-                (self.paths.config_dir.join("sing-box.json"),serde_json::to_vec_pretty(&cfg)?)
-            };
+        let mut live_routes = None;
+        let (path, bytes, scope) = if matches!(profile.kind.as_str(), "openvpn" | "amneziawg") {
+            let (path, bytes) = self.prepare_vpn_runtime_config(&profile, &rules, &fallback)?;
             (path, bytes, None)
+        } else {
+            // The fixed template only contains infrastructure rules. App routes live in
+            // watched rule sets; inline process rules would shadow all future edits.
+            let rules = crate::combined::validate(rules, &fallback)?;
+            let (mut cfg, scope) = if combined {
+                let (mut cfg, scope) = crate::combined::prepare(&profile, vec![], &fallback).await?;
+                scan_proxy = Some(crate::combined::add_scan_listener(&mut cfg)?);
+                (cfg, Some(scope))
+            } else {
+                (crate::combined::vpn_only(&profile, vec![], &fallback)?, None)
+            };
+            live_routes = Some(crate::live_routes::LiveRoutes::prepare(
+                &self.paths, mode, &fallback, &rules, &mut cfg,
+            )?);
+            (self.paths.config_dir.join("sing-box.json"), serde_json::to_vec_pretty(&cfg)?, scope)
         };
         Ok(VpnStart {
             scan_proxy,
             id: profile.id.clone(), name: profile.name.clone(), kind: profile.kind.clone(),
-            path, bytes: zeroize::Zeroizing::new(bytes), scope, policy,
+            path, bytes: zeroize::Zeroizing::new(bytes), scope, live_routes,
         })
     }
 
@@ -988,9 +976,23 @@ impl AppManager {
             });
         }
         let prev = self.get_state();
-        let local_split = mode == "zapret" && (prev.combined_default_route == "direct"
-            || prev.combined_rules.iter().any(|r| r.route == "direct"));
-        let vpn = if matches!(mode, "vpn" | "combined") || local_split {
+        // WinDivert cannot identify applications. When sing-box is installed,
+        // prepare the routing-only tunnel before the first direct exception.
+        let local_split = mode == "zapret";
+        let needs_direct = prev.combined_default_route == "direct"
+            || prev.combined_rules.iter().any(|r| r.route == "direct");
+        let vpn = if local_split && !needs_direct {
+            // A missing or incompatible optional sing-box must not prevent standalone Zapret.
+            if prev.capabilities.singbox_found {
+                match self.prepare_vpn(id, mode).await {
+                    Ok(start) => Some(Arc::new(start)),
+                    Err(_) => {
+                        tracing::warn!("Live app routing unavailable, using standalone Zapret");
+                        None
+                    }
+                }
+            } else { None }
+        } else if matches!(mode, "vpn" | "combined") || local_split {
             Some(Arc::new(self.prepare_vpn(id, mode).await?))
         } else { None };
         let needs_zapret = matches!(mode, "zapret" | "combined");
@@ -1038,7 +1040,7 @@ impl AppManager {
                 st.combined_profile.clone_from(&st.active_profile);
             }
             let detail = match &vpn {
-                Some(_) if local_split => "Zapret started with direct exceptions".into(),
+                Some(_) if local_split => "Zapret started with application routing".into(),
                 Some(p) if mode == "combined" => format!("Combined mode active ({})", p.name),
                 Some(p) => format!("Connected VPN profile: {}", p.name),
                 None => {
@@ -3112,16 +3114,39 @@ impl AppManager {
         let _op = self.op_lock.lock().await;
         let count = rules.len();
         let running = self.running_vpn.read().expect("runtime lock").clone();
-        let pending = running.as_ref().and_then(|v| v.policy.as_ref())
-            .is_some_and(|active| active != &CombinedPolicy::new(&default_route, &rules));
-        self.mutate_and_persist(|st| {
-            st.combined_pending = st.mode != "off" && (pending ||
-                (st.mode == "zapret" && running.is_none() &&
-                    (default_route == "direct" || rules.iter().any(|r| r.route == "direct"))));
-            st.combined_rules = rules;
-            st.combined_default_route = default_route;
-            push_history(st, "rules", format!("Saved {count} combined routing rules"), true);
-        })
+        let direct = default_route == "direct" || rules.iter().any(|r| r.route == "direct");
+        let update = match running.as_deref() {
+            Some(session) => match &session.live_routes {
+                Some(routes) => Some(routes.stage(&self.paths, &session.bytes, &default_route, &rules)?),
+                None if direct => return Err(ZhubError::Config(
+                    "Direct routes require a sing-box profile, not OpenVPN or AmneziaWG".into(),
+                )),
+                None => None,
+            },
+            None => None,
+        };
+        // Match persist_state's lock order. Publish neither the revision nor the
+        // new rules to the UI until both the files and settings are committed.
+        let snapshot = {
+            let _save = self.save_lock.lock().expect("save lock");
+            let mut current = self.state.write().expect("state lock");
+            let mut next = current.clone();
+            next.combined_pending = next.mode == "zapret" && running.is_none() && direct;
+            next.combined_rules = rules;
+            next.combined_default_route = default_route;
+            next.revision = next.revision.saturating_add(1);
+            push_history(&mut next, "rules", format!("Saved {count} application routes"), true);
+            let bytes = serde_json::to_vec_pretty(&PersistedState::from_app_state(&next))?;
+            let save = || crate::live_routes::replace(&self.paths.state_file, &bytes);
+            match update {
+                Some(changes) => changes.commit(save)?,
+                None => save()?,
+            }
+            *current = next.clone();
+            next
+        };
+        let _ = self.events.send(AppEvent::StateChanged(snapshot.clone()));
+        Ok(snapshot)
     }
 
     pub fn save_app_rules(
@@ -5112,7 +5137,35 @@ start "zapret" /min "%BIN%winws.exe" --wf-tcp=80,443 --wf-udp=443 ^
     }
 
     #[tokio::test]
-    async fn combined_mode_transitions_preserve_previous_session_and_reapply_pending_rules() {
+    async fn vpn_route_edit_keeps_session_and_restores_rules_on_save_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let mgr = AppManager::new(paths.clone());
+        let res = mgr.import_vpn_profiles(
+            "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?security=tls&sni=example.com#Lab".into(), None,
+        ).unwrap();
+        mgr.connect_vpn(res.state.profiles[0].id.clone()).await.unwrap();
+        let session = || mgr.running_vpn.read().unwrap().clone().unwrap();
+        let before = session();
+        let rule = AppRouteRule { process: "browser.exe".into(), route: "vpn".into() };
+        let saved = mgr.save_combined_rules(vec![rule], "direct".into()).await.unwrap();
+        assert!(!saved.combined_pending);
+        assert!(Arc::ptr_eq(&before, &session()));
+        let cfg: serde_json::Value = serde_json::from_slice(&before.bytes).unwrap();
+        let vpn = cfg["route"]["rule_set"].as_array().unwrap().iter()
+            .find(|entry| entry["tag"] == "apps-name-vpn").unwrap()["path"].as_str().unwrap();
+        let previous = std::fs::read(vpn).unwrap();
+        std::fs::remove_file(&paths.state_file).unwrap();
+        std::fs::create_dir(&paths.state_file).unwrap();
+        assert!(mgr.save_combined_rules(vec![], "vpn".into()).await.is_err());
+        assert_eq!(std::fs::read(vpn).unwrap(), previous);
+        assert_eq!(mgr.get_state().combined_rules, saved.combined_rules);
+        assert_eq!(mgr.get_state().combined_default_route, "direct");
+        assert!(Arc::ptr_eq(&before, &session()));
+    }
+
+    #[tokio::test]
+    async fn combined_mode_transitions_preserve_session_and_apply_live_rules() {
         let dir = tempfile::tempdir().unwrap();
         let paths = test_paths(dir.path());
         let mgr = AppManager::new(paths.clone());
@@ -5152,7 +5205,21 @@ start "zapret" /min "%BIN%winws.exe" --wf-tcp=80,443 --wf-udp=443 ^
         let config = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(config()["route"]["final"], "direct");
         let changed = mgr.save_combined_rules(vec![make("chat", "zapret")], "vpn".into()).await.unwrap();
-        assert!(changed.combined_pending);
+        assert!(!changed.combined_pending);
+        assert_eq!(changed.tunnel_started_at, active.tunnel_started_at);
+        let source = |tag: &str| {
+            let cfg = config();
+            let entry = cfg["route"]["rule_set"].as_array().unwrap().iter()
+                .find(|r| r["tag"] == tag).unwrap();
+            let data = std::fs::read(entry["path"].as_str().unwrap()).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()["rules"].clone()
+        };
+        assert_eq!(source("apps-name-zapret").as_array().unwrap().len(), 1);
+        assert_eq!(source("apps-name-vpn"), serde_json::json!([]));
+        assert_eq!(source("apps-default-vpn")[0]["network"], serde_json::json!(["tcp", "udp"]));
+        let direct = mgr.save_combined_rules(vec![make("chat", "direct")], "vpn".into()).await.unwrap();
+        assert!(!direct.combined_pending);
+        assert_eq!(source("apps-name-direct").as_array().unwrap().len(), 1);
         assert_eq!(config()["route"]["final"], "direct");
         let reverted = mgr.save_combined_rules(vec![make("chat", "vpn")], "zapret".into()).await.unwrap();
         assert!(!reverted.combined_pending, "returning to the running rules requires no restart");
